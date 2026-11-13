@@ -1,0 +1,9 @@
+[Unit]
+Description=Run Telegram WireGuard monitor periodically
+
+[Timer]
+OnBootSec=1min
+OnUnitActiveSec=30s
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+cfg_dir=/etc/vpn-telegram-monitor
+lib_dir=/usr/local/lib/vpn-telegram-monitor
+secrets="$cfg_dir/secrets.env"
+
+mkdir -p "$cfg_dir"
+chmod 700 "$cfg_dir"
+
+read -r -s -p 'Telegram bot token: ' token
+echo
+read -r -s -p 'Telegram chat ID: ' chat_id
+echo
+
+if [[ -z "$token" || -z "$chat_id" ]]; then
+  echo 'Ошибка: token и chat ID не должны быть пустыми.' >&2
+  exit 1
+fi
+
+tmp=$(mktemp)
+printf '%s\n' "TELEGRAM_BOT_TOKEN=$token" > "$tmp"
+printf '%s\n' "TELEGRAM_CHAT_ID=$chat_id" >> "$tmp"
+chmod 600 "$tmp"
+mv "$tmp" "$secrets"
+chmod 600 "$secrets"
+
+echo 'Секреты сохранены в /etc/vpn-telegram-monitor/secrets.env (права 0600).'
+python3 "$lib_dir/monitor.py" --test
