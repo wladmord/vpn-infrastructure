@@ -1,0 +1,14 @@
+[Unit]
+Description=WireGuard balanced egress (ECMP with health based removal)
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 /usr/local/lib/wg-balance/balance.py
+Restart=always
+RestartSec=5
+TimeoutStopSec=20
+
+[Install]
+WantedBy=multi-user.target
