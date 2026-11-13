@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+set -euo pipefail
+backup=/root/backup-before-wg-balance-20261113-163817
+
+systemctl stop wg-balance.service 2>/dev/null || true
+systemctl disable wg-balance.service 2>/dev/null || true
+wg-quick down /etc/wireguard/pool/onedash.conf 2>/dev/null || true
+wg-quick down /etc/wireguard/wg0.conf 2>/dev/null || true
+
+for table in 200 201 210 211; do
+  ip route flush table "$table" 2>/dev/null || true
+  ip -6 route flush table "$table" 2>/dev/null || true
+done
+for pref in 90 190 191; do
+  ip rule del pref "$pref" 2>/dev/null || true
+  ip -6 rule del pref "$pref" 2>/dev/null || true
+done
+
+"$backup/RESTORE.sh"

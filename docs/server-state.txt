@@ -1,0 +1,120 @@
+# Дамп состояния главного сервера (2026-11-13, после ввода балансировщика)
+# Эталон для сверки после изменений.
+
+=== RESTORE.sh (откат к active/standby) ===
+#!/usr/bin/env bash
+set -euo pipefail
+BACKUP_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+systemctl stop wg-balance.service 2>/dev/null || true
+systemctl disable wg-balance.service 2>/dev/null || true
+wg-quick down onedash 2>/dev/null || true
+wg-quick down wg0 2>/dev/null || true
+
+cp -a "$BACKUP_DIR/files/etc/wireguard/wg0.conf" /etc/wireguard/wg0.conf
+cp -a "$BACKUP_DIR/files/etc/wireguard/pool/onedash.conf" /etc/wireguard/pool/onedash.conf
+cp -a "$BACKUP_DIR/files/etc/profiles.tsv" /etc/wg-panel/profiles.tsv
+cp -a "$BACKUP_DIR/files/etc/systemd/system/wg-failover.service" /etc/systemd/system/wg-failover.service
+cp -a "$BACKUP_DIR/files/usr/local/sbin/wg-failover" /usr/local/sbin/wg-failover
+
+systemctl daemon-reload
+wg-quick up /etc/wireguard/wg0.conf
+systemctl enable --now wg-failover.service
+systemctl restart wg-failover.service
+
+=== ip rule show ===
+0:	from all lookup local
+50:	from 95.181.213.69 lookup main
+89:	from 10.42.42.1 lookup main
+90:	from all fwmark 0x2 lookup 200
+91:	from all fwmark 0x3 lookup 201
+97:	from all fwmark 0x1 lookup main
+98:	from 10.42.42.0/24 lookup 200
+190:	from 10.8.0.2 lookup 210
+191:	from 10.8.0.3 lookup 211
+32766:	from all lookup main
+32767:	from all lookup default
+
+=== таблицы маршрутизации ===
+table 200: default dev wg0 scope link
+table 201: default dev onedash scope link
+table 210: default dev wg0 scope link
+table 211: default dev onedash scope link
+(в режиме single обе клиентские таблицы указывают на живой выход;
+при полном отказе — unreachable default, blackhole)
+
+=== iptables-save ===
+*mangle
+:PREROUTING ACCEPT
+:INPUT ACCEPT
+:FORWARD ACCEPT
+:OUTPUT ACCEPT
+:POSTROUTING ACCEPT
+:WG-BALANCE-V4 ACCEPT
+-A PREROUTING -j CONNMARK --restore-mark --nfmask 0xffffffff --ctmask 0xffffffff
+-A PREROUTING -s 10.42.42.0/24 -m conntrack --ctstate NEW -j WG-BALANCE-V4
+-A PREROUTING -i onedash -j MARK --set-xmark 0x0/0xffffffff
+-A PREROUTING -i wg0 -j MARK --set-xmark 0x0/0xffffffff
+-A PREROUTING -i eth0 -p tcp -m tcp --dport 51821 -m conntrack --ctstate NEW -j CONNMARK --set-xmark 0x1/0xffffffff
+-A PREROUTING -i eth0 -p udp -m udp --dport 51820 -m conntrack --ctstate NEW -j CONNMARK --set-xmark 0x1/0xffffffff
+-A WG-BALANCE-V4 -m statistic --mode random --probability 0.50000000000 -j MARK --set-xmark 0x2/0xffffffff
+-A WG-BALANCE-V4 -m mark --mark 0x2 -j CONNMARK --save-mark --nfmask 0xffffffff --ctmask 0xffffffff
+-A WG-BALANCE-V4 -m mark --mark 0x2 -j RETURN
+-A WG-BALANCE-V4 -j MARK --set-xmark 0x3/0xffffffff
+-A WG-BALANCE-V4 -j CONNMARK --save-mark --nfmask 0xffffffff --ctmask 0xffffffff
+COMMIT
+*raw
+:PREROUTING ACCEPT
+:OUTPUT ACCEPT
+-A PREROUTING -d 10.42.42.42/32 ! -i br-4ece4d441a37 -j DROP
+COMMIT
+*filter
+:INPUT ACCEPT
+:FORWARD DROP
+:OUTPUT ACCEPT
+:DOCKER ACCEPT
+:DOCKER-BRIDGE ACCEPT
+:DOCKER-CT ACCEPT
+:DOCKER-FORWARD ACCEPT
+:DOCKER-INTERNAL ACCEPT
+:DOCKER-USER ACCEPT
+-A FORWARD -j DOCKER-USER
+-A FORWARD -j DOCKER-FORWARD
+-A DOCKER -d 10.42.42.42/32 ! -i br-4ece4d441a37 -o br-4ece4d441a37 -p tcp -m tcp --dport 51821 -j ACCEPT
+-A DOCKER -d 10.42.42.42/32 ! -i br-4ece4d441a37 -o br-4ece4d441a37 -p udp -m udp --dport 51820 -j ACCEPT
+-A DOCKER ! -i br-4ece4d441a37 -o br-4ece4d441a37 -j DROP
+-A DOCKER ! -i docker0 -o docker0 -j DROP
+-A DOCKER-BRIDGE -o br-4ece4d441a37 -j DOCKER
+-A DOCKER-BRIDGE -o docker0 -j DOCKER
+-A DOCKER-CT -o br-4ece4d441a37 -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT
+-A DOCKER-CT -o docker0 -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT
+-A DOCKER-FORWARD -j DOCKER-CT
+-A DOCKER-FORWARD -j DOCKER-INTERNAL
+-A DOCKER-FORWARD -j DOCKER-BRIDGE
+-A DOCKER-FORWARD -i br-4ece4d441a37 -j ACCEPT
+-A DOCKER-FORWARD -i docker0 -j ACCEPT
+COMMIT
+*nat
+:PREROUTING ACCEPT
+:INPUT ACCEPT
+:OUTPUT ACCEPT
+:POSTROUTING ACCEPT
+:DOCKER ACCEPT
+-A PREROUTING -m addrtype --dst-type LOCAL -j DOCKER
+-A OUTPUT ! -d 127.0.0.0/8 -m addrtype --dst-type LOCAL -j DOCKER
+-A POSTROUTING -s 172.17.0.0/16 ! -o docker0 -j MASQUERADE
+-A POSTROUTING -s 10.42.42.0/24 ! -o br-4ece4d441a37 -j MASQUERADE
+-A DOCKER ! -i br-4ece4d441a37 -p udp -m udp --dport 51820 -j DNAT --to-destination 10.42.42.42:51820
+-A DOCKER ! -i br-4ece4d441a37 -p tcp -m tcp --dport 51821 -j DNAT --to-destination 10.42.42.42:51821
+COMMIT
+
+=== IPv6 (ip -6 rule show) ===
+0:	from all lookup local
+89:	from fdcc:ad94:bacf:61a3::1 lookup main
+90:	from all fwmark 0x2 lookup 201
+91:	from all fwmark 0x3 lookup 202
+97:	from all fwmark 0x1 lookup main
+98:	from fdcc:ad94:bacf:61a3::/64 lookup 201
+190:	from fdcc:ad94:bacf:61a4::cafe:2 lookup 210
+191:	from fdcc:ad94:bacf:61a4::cafe:3 lookup 211
+32766:	from all lookup main
