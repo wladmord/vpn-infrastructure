@@ -1,0 +1,63 @@
+#!/usr/bin/env bash
+set -u
+P=/etc/wg-panel/profiles.tsv
+FAIL_THRESHOLD=3
+log(){ logger -t wg-failover -- "$*"; echo "$(date -Is) $*"; }
+rows(){ [ -f "$P" ] && cat "$P"; }
+up(){ wg-quick up "$1" >/dev/null 2>&1; }
+down(){ wg-quick down "$1" >/dev/null 2>&1 || true; }
+isup(){ ip link show "$1" >/dev/null 2>&1; }
+check(){
+  local iface="$1" expected="$2" got
+  isup "$iface" || return 1
+  got=$(curl -4 --interface "$iface" --connect-timeout 3 --max-time 8 -fsS https://api.ipify.org 2>/dev/null || true)
+  [ "$got" = "$expected" ]
+}
+fail_count=0
+while :; do
+  found=0
+  while IFS='|' read -r slug label expected enabled path; do
+    [ -z "$slug" ] && continue
+    if [ "$enabled" = "1" ] && isup "$slug"; then
+      found=1
+      if check "$slug" "$expected"; then
+        if [ "$fail_count" -gt 0 ]; then
+          log "recovered=$slug after_failures=$fail_count"
+        else
+          log "active=$slug egress=$expected"
+        fi
+        fail_count=0
+        break
+      fi
+      fail_count=$((fail_count + 1))
+      log "unhealthy=$slug consecutive_failures=$fail_count/$FAIL_THRESHOLD"
+      if [ "$fail_count" -lt "$FAIL_THRESHOLD" ]; then
+        break
+      fi
+      log "restarting=$slug after_failures=$fail_count"
+      down "$path"
+      found=0
+      fail_count=0
+      break
+    fi
+  done < <(rows)
+
+  if [ "$found" = "0" ]; then
+    switched=0
+    while IFS='|' read -r slug label expected enabled path; do
+      [ -z "$slug" ] && continue
+      [ "$enabled" = "1" ] || continue
+      down "$path"
+      if up "$path" && check "$slug" "$expected"; then
+        log "switched=$slug egress=$expected"
+        found=1
+        switched=1
+        fail_count=0
+        break
+      fi
+      down "$path"
+    done < <(rows)
+    [ "$switched" = "0" ] && log "no healthy enabled tunnel"
+  fi
+  sleep 20
+done
