@@ -56,6 +56,25 @@
   скрыто, сохраняются в `/etc/vpn-telegram-monitor/secrets.env` с правами 0600).
 - `vpn-telegram-monitor.service`, `.timer` — юниты systemd.
 
+### `wg-telegram-bot/` — бот управления клиентами
+- `bot.py` — Telegram-бот (только стандартная библиотека Python) для
+  управления клиентами wg-easy без входа в панель: список клиентов с
+  индикатором вкл/выкл, создание клиента (по имени из чата), выгрузка
+  конфигурации (.conf) и QR-кода, включение/отключение, удаление,
+  просмотр статуса балансировщика. Работает через wg-easy v15 API
+  (`/api/auth/password`, `/api/client`, …) с session-cookie и ре-логином
+  при 401. Доступ ограничен одним chat ID из secrets.env.
+  Клиент Bot API использует постоянные HTTPS-соединения (два: отдельное
+  для long-poll getUpdates и для отправки, с блокировкой) — роут до
+  api.telegram.org нестабилен, повторное TLS-рукопожатие давало задержки
+  до ~20 с. Ответ на callback-кнопку уходит в фоновом потоке, чтобы не
+  задерживать ответ пользователю.
+- `vpn-telegram-bot.service` — юнит systemd (Restart=always, TimeoutStopSec=45
+  — остановка ждёт завершения long-poll).
+
+Секреты (`/etc/vpn-telegram-bot/secrets.env`, 0600): TELEGRAM_BOT_TOKEN,
+TELEGRAM_CHAT_ID, WG_EASY_PASSWORD (пароль администратора wg-easy).
+
 ### `wireguard/` — конфиги туннелей главного сервера
 - `wg0.conf` — туннель к vpn1 (`wladmord-test1.duckdns.org`).
 - `pool/onedash.conf` — туннель к vpn2 (`wladmord-test2.duckdns.org`).
@@ -94,13 +113,23 @@ install -D -m644 wg-telegram-monitor/vpn-telegram-monitor.timer /etc/systemd/sys
 install -D -m755 wg-telegram-monitor/vpn-telegram-setup /usr/local/sbin/vpn-telegram-setup
 systemctl daemon-reload && systemctl enable --now vpn-telegram-monitor.timer
 /usr/local/sbin/vpn-telegram-setup   # ввод token и chat ID
+
+# 3. Telegram-бот управления клиентами
+install -D -m755 wg-telegram-bot/bot.py /usr/local/lib/vpn-telegram-bot/bot.py
+install -D -m644 wg-telegram-bot/vpn-telegram-bot.service /etc/systemd/system/
+mkdir -p /etc/vpn-telegram-bot && chmod 700 /etc/vpn-telegram-bot
+# secrets.env (0600): TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID, WG_EASY_PASSWORD
+systemctl daemon-reload && systemctl enable --now vpn-telegram-bot.service
 ```
 
 ## Эксплуатация
 
 - Статус балансировщика: `cat /run/wg-balance/status.json` или
   `systemctl status wg-balance`.
-- Журнал: `journalctl -u wg-balance -f` и `journalctl -u vpn-telegram-monitor -f`.
+- Журналы: `journalctl -u wg-balance -f`, `journalctl -u vpn-telegram-monitor -f`,
+  `journalctl -u vpn-telegram-bot -f`.
+- Проверка API wg-easy от имени бота: `python3 /usr/local/lib/vpn-telegram-bot/bot.py --selftest`
+  (создаёт и удаляет тестового клиента).
 - Откат к старой схеме: `scripts/wg-balance-rollback`.
 
 ## Безопасность
