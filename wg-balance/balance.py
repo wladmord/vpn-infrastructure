@@ -243,8 +243,7 @@ def ensure_base_rules(settings, exits):
             ensure_rule('inet', pref, ['from', address, 'lookup', str(exit_info['check_table_v4'])], ['from', address, 'lookup', str(exit_info['check_table_v4'])])
         for address in interface_addresses(exit_info['slug'], 'inet6'):
             ensure_rule('inet6', pref, ['from', address, 'lookup', str(exit_info['check_table_v6'])], ['from', address, 'lookup', str(exit_info['check_table_v6'])])
-    ensure_marking(settings, exits
-)
+    ensure_marking(settings, exits)
 
 
 def link_exists(interface):
