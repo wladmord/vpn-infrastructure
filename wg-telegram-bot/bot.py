@@ -148,7 +148,11 @@ class TelegramApi:
         attr = '_poll_conn' if which == 'poll' else '_api_conn'
         conn = getattr(self, attr)
         if conn is None:
-            conn = http.client.HTTPSConnection('api.telegram.org', 443, timeout=40)
+            # У поллинг-соединения таймаут чуть больше длины long-poll,
+            # чтобы при остановке сервиса цикл успел заметить STOP
+            # и завершиться в пределах TimeoutStopSec.
+            timeout = 35 if which == 'poll' else 40
+            conn = http.client.HTTPSConnection('api.telegram.org', 443, timeout=timeout)
             setattr(self, attr, conn)
         return conn
 
@@ -177,7 +181,7 @@ class TelegramApi:
                     if which == 'api':
                         self._api_lock.release()
                 if response.status != 200:
-                    raise RuntimeError(f'HTTP {response.status}')
+                    raise RuntimeError(f'HTTP {response.status}: {payload[:200]!r}')
                 return json.loads(payload.decode('utf-8'))
             except Exception as exc:
                 self._drop(which)
@@ -191,7 +195,7 @@ class TelegramApi:
         return self._request(method, f'{self.path_prefix}/{method}', body=data,
                              headers={'Content-Type': 'application/x-www-form-urlencoded'})
 
-    def get_updates(self, offset, timeout=30):
+    def get_updates(self, offset, timeout=25):
         path = f'{self.path_prefix}/getUpdates?offset={offset}&timeout={timeout}'
         try:
             return self._request('getUpdates', path, which='poll')
@@ -212,7 +216,7 @@ class TelegramApi:
             log(f'sendMessage error: {exc}')
 
     def answer_callback(self, callback_id, text=None):
-        fields = {'callback_id': callback_id}
+        fields = {'callback_query_id': callback_id}
         if text:
             fields['text'] = text
         try:
