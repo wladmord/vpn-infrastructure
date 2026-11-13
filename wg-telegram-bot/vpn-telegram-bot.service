@@ -1,0 +1,14 @@
+[Unit]
+Description=Telegram bot for VPN client management (wg-easy)
+After=network-online.target docker.service wg-balance.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 /usr/local/lib/vpn-telegram-bot/bot.py
+Restart=always
+RestartSec=5
+TimeoutStopSec=45
+
+[Install]
+WantedBy=multi-user.target
