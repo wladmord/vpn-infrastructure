@@ -13,10 +13,21 @@
 - файлы (.conf/QR) принимаются/отправляются как документы;
 - удаление чужого сообщения (пароль) в личном диалоге с сообществом
   не гарантируется — после провижининга пароль рекомендуется сменить.
+
+Активация нового сообщества (по опыту):
+- «Работа с API» → «Сообщения сообщества» — включить;
+- «Настройки» → «Сообщения» → «Возможности ботов» — включить (иначе
+  messages.send с клавиатурой в чате: ошибка 912);
+- события long poll: groups.setLongPollSettings(enabled=1, message_new=1)
+  (по умолчанию у нового сообщества все события выключены);
+- peer_id чата в events приходит ПОЛОЖИТЕЛЬНЫМ (2000000000+chat_id);
+  отрицательный peer VK отклоняет (ошибка 901 при отправке);
+- сообщество должно быть добавлено в чат как участник.
 """
 import json
 import re
 import signal
+import subprocess
 import sys
 import threading
 import time
@@ -151,10 +162,25 @@ def numpad():
     }
 
 
+def grid_kb(pairs, per_row=4, footer=None):
+    'Сетка: несколько кнопок в ряду; pairs — (label, cmd), footer — (label, cmd).'
+    buttons = []
+    for i in range(0, len(pairs), per_row):
+        buttons.append([
+            {'action': {'type': 'text', 'label': label,
+                        'payload': json.dumps({'cmd': cmd})}}
+            for label, cmd in pairs[i:i + per_row]
+        ])
+    if footer:
+        buttons.append([{'action': {'type': 'text', 'label': footer[0],
+                                    'payload': json.dumps({'cmd': footer[1]})}}])
+    return {'one_time': False, 'buttons': buttons}
+
+
 class Bot:
     def __init__(self):
         secrets = core.load_secrets(SECRETS)
-        self.peer_id = int(secrets['VK_PEER_ID'])
+        self.peer_id = abs(int(secrets['VK_PEER_ID']))
         self.group_id = int(secrets['VK_GROUP_ID'])
         self.vk = VkApi(secrets['VK_GROUP_TOKEN'])
         self.wg = core.WgEasyApi(secrets.get('WG_EASY_URL', 'http://127.0.0.1:51821'),
@@ -164,13 +190,20 @@ class Bot:
         self.awaiting_conf = False
         self.awaiting_name = False
         self.choice = None       # {'kind': 'client'|'pin', 'items': [...], ...}
+        self.exit_login = secrets.get('EXIT_SSH_LOGIN', 'root')
+        self.exit_password = secrets.get('EXIT_SSH_PASSWORD', '')
+        self.exit_passwords = {
+            key.rsplit('_', 1)[-1].lower(): value
+            for key, value in secrets.items()
+            if key.startswith('EXIT_SSH_PASSWORD_') and value}
 
     # ---- keyboards / menus
     @staticmethod
     def main_menu():
-        return kb(('📋 Клиенты', 'clients'), ('🌐 Статус выходов', 'status'),
-                  ('🚇 Туннели', 'tunnels'), ('📤 Загрузить туннель', 'upload'),
-                  ('🛠 Новый сервер', 'newserver'))
+        return grid_kb([('📋 Клиенты', 'clients'), ('🌐 Статус выходов', 'status'),
+                        ('🚇 Туннели', 'tunnels'), ('📤 Загрузить туннель', 'upload'),
+                        ('🛠 Новый сервер', 'newserver'), ('🔄 Перезагрузка', 'reboot')],
+                       2)
 
     # ---- helpers
     def send(self, text, keyboard=None):
@@ -189,11 +222,21 @@ class Bot:
             self.send('Клиентов пока нет.', self.main_menu())
             return
         self.choice = {'kind': 'client', 'items': clients}
-        lines = ['📋 Клиенты — ответь цифрой:']
+        lines = ['📋 Клиенты — выбери клиента:']
         for index, client in enumerate(clients, 1):
             mark = EMOJI_ON if client.get('enabled') else EMOJI_OFF
             lines.append(f"{index}. {mark} {client['name']} — {client['ipv4Address']}")
-        self.send('\n'.join(lines), numpad())
+        if len(clients) <= 16:
+            pairs = []
+            for index, client in enumerate(clients, 1):
+                mark = EMOJI_ON if client.get('enabled') else EMOJI_OFF
+                pairs.append((f"{index}.{mark}{client['name']}"[:12],
+                              f"client:{client['id']}"))
+            self.send('\n'.join(lines),
+                      grid_kb(pairs, 4, footer=('⬅️ Меню', 'menu')))
+        else:
+            lines[0] = '📋 Клиенты — ответь цифрой:'
+            self.send('\n'.join(lines), numpad())
 
     def show_client(self, client_id):
         clients = self.wg.list_clients() or []
@@ -206,12 +249,12 @@ class Bot:
         self.send(
             f"{mark} {client['name']}\nIPv4: {client['ipv4Address']}\n"
             f"IPv6: {client['ipv6Address']}\nПубличный ключ:\n{client['publicKey']}",
-            kb(('📄 Скачать конфиг', f'config:{client_id}'),
+            kb(('⬅️ К списку', 'clients'),
+               ('📄 Скачать конфиг', f'config:{client_id}'),
                ('📷 QR-код', f'qr:{client_id}'),
                ('🚇 Туннель', f'tunnel:{client_id}'),
                (toggle, f'toggle:{client_id}'),
-               ('🗑 Удалить', f'delask:{client_id}'),
-               ('⬅️ К списку', 'clients')))
+               ('🗑 Удалить', f'delask:{client_id}')))
 
     def resolve_choice(self, index):
         choice = self.choice
@@ -512,6 +555,69 @@ class Bot:
             lines.append(f"{mark} {exit_info['label']} — {exit_info['host']}")
         self.send('\n'.join(lines), self.main_menu())
 
+    # ---- перезагрузка серверов
+    def show_reboot_menu(self):
+        pairs = [('🖥 Главный сервер', 'rebootask:main')]
+        status = core.read_status()
+        if status:
+            for exit_info in status.get('exits', []):
+                pairs.append((f"🖥 {exit_info['label']}"[:32],
+                              f"rebootask:{exit_info['slug']}"))
+        pairs.append(('⬅️ Меню', 'menu'))
+        self.send('🔄 Перезагрузка сервера — выбери, какой:\n\n'
+                  '⚠️ Главный: весь VPN, панель и этот бот будут недоступны ~1 минуту.\n'
+                  '⚠️ Выход: клиенты автоматически перейдут на живой туннель.',
+                  grid_kb(pairs, 2))
+
+    def ask_reboot(self, target):
+        name = 'Главный сервер'
+        if target != 'main':
+            status = core.read_status()
+            name = next((e['label'] for e in (status or {}).get('exits', [])
+                         if e['slug'] == target), target)
+        self.send(f'Перезагрузить «{name}»? Действие начнётся сразу.',
+                  kb(('⚠️ Да, перезагрузить', f'rebootgo:{target}'),
+                     ('Отмена', 'menu')))
+
+    def do_reboot(self, target):
+        if target == 'main':
+            self.send('🔄 Перезагружаю главный сервер. Всё поднимется само '
+                      'через ~1 минуту, бот вернётся в этот чат.')
+            core.log('main server reboot requested via vk bot')
+            subprocess.Popen('nohup bash -c "sleep 4; reboot" >/dev/null 2>&1 &',
+                             shell=True)
+            return
+        password = self.exit_passwords.get(target) or self.exit_password
+        if not password:
+            self.send('❌ Не заданы SSH-доступы к этому серверу: добавь '
+                      f'EXIT_SSH_PASSWORD_{target.upper().replace("-", "_")} '
+                      'в /etc/vpn-vk-bot/secrets.env.')
+            return
+        status = core.read_status()
+        host = next((e['host'] for e in (status or {}).get('exits', [])
+                     if e['slug'] == target), None)
+        if not host:
+            self.send('❌ Сервер не найден в конфигурации выходов.')
+            return
+        try:
+            import paramiko
+            ssh = paramiko.SSHClient()
+            ssh.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+            ssh.connect(host, 22, self.exit_login, password,
+                        timeout=15, banner_timeout=15, auth_timeout=15)
+            ssh.exec_command('nohup bash -c "sleep 2; reboot" '
+                             '>/dev/null 2>&1 &')
+            ssh.close()
+        except Exception as exc:
+            core.log(f'reboot {target} failed: {exc}')
+            self.send(f'❌ Не удалось подключиться к {host}: {exc}')
+            return
+        core.log(f'reboot sent (vk): {target} ({host})')
+        self.send(f'🔄 Команда перезагрузки отправлена: «{target}» ({host}).\n'
+                  'Балансировщик уже переключил клиентов на живой выход; сервер '
+                  'вернётся примерно через минуту. Проверь «🌐 Статус выходов».',
+                  self.main_menu())
+
     # ---- действия с клиентом
     def send_config(self, client_id):
         client = next((c for c in (self.wg.list_clients() or [])
@@ -611,6 +717,12 @@ class Bot:
             self.start_upload()
         elif cmd == 'newserver':
             self.start_newserver()
+        elif cmd == 'reboot':
+            self.show_reboot_menu()
+        elif cmd.startswith('rebootask:'):
+            self.ask_reboot(cmd.split(':', 1)[1])
+        elif cmd.startswith('rebootgo:'):
+            self.do_reboot(cmd.split(':', 1)[1])
         elif cmd == 'newclient':
             self.awaiting_name = True
             self.send('Введи имя нового клиента (латиница/цифры/дефис):')
@@ -708,9 +820,12 @@ class Bot:
                     if update.get('type') != 'message_new':
                         continue
                     message = update.get('object', {}).get('message', {})
-                    if message.get('peer_id') != self.peer_id:
-                        continue
                     if message.get('out'):
+                        continue
+                    core.log(f'incoming message from peer '
+                             f'{message.get("peer_id")}: '
+                             f'{str(message.get("text"))[:60]!r}')
+                    if abs(int(message.get('peer_id') or 0)) != abs(self.peer_id):
                         continue
                     try:
                         self.handle_message(message)
@@ -732,7 +847,7 @@ def self_test():
     keyboard = Bot.main_menu()
     assert keyboard['one_time'] is False
     labels = [b['action']['label'] for row in keyboard['buttons'] for b in row]
-    assert len(labels) == 5, labels
+    assert len(labels) == 6, labels
     payload = json.loads(keyboard['buttons'][0][0]['action']['payload'])
     assert payload['cmd'] == 'clients'
     pad = numpad()
