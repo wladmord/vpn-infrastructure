@@ -8,7 +8,7 @@ Type=simple
 ExecStart=/usr/bin/python3 /usr/local/lib/vpn-telegram-bot/bot.py
 Restart=always
 RestartSec=5
-TimeoutStopSec=45
+TimeoutStopSec=20
 
 [Install]
 WantedBy=multi-user.target
