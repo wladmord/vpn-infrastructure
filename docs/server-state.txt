@@ -1,5 +1,6 @@
 # Дамп состояния главного сервера (2026-11-13, после ввода балансировщика)
 # Эталон для сверки после изменений.
+# XX.XX.XX.XX — пример: внешний IP адрес сервера.
 
 === RESTORE.sh (откат к active/standby) ===
 #!/usr/bin/env bash
@@ -24,7 +25,7 @@ systemctl restart wg-failover.service
 
 === ip rule show ===
 0:	from all lookup local
-50:	from 95.181.213.69 lookup main
+50:	from XX.XX.XX.XX lookup main
 89:	from 10.42.42.1 lookup main
 90:	from all fwmark 0x2 lookup 200
 91:	from all fwmark 0x3 lookup 201

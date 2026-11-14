@@ -1,139 +1,119 @@
-# VPN-инфраструктура: балансировщик WireGuard-выходов + Telegram-мониторинг
+# VPN-инфраструктура
 
-Приватный репозиторий с конфигурацией главного VPN-сервера (95.181.213.69).
+Главный VPN-сервер (wg-easy для клиентов) + балансировщик туннелей к зарубежным
+серверам-выходам + Telegram-бот управления.
+
+Все IP и домены в документации — примеры (`*.example.com`, `203.0.113.x`,
+`198.51.100.x`, `test1`/`test2`). Внешний IP главного сервера обозначен как
+`XX.XX.XX.XX` («внешний IP адрес сервера») — подставь свой реальный.
 
 ## Архитектура
 
-1. **Сервер `vpn` — главный.** Принимает клиентов (wg-easy, подсеть 10.42.42.0/24,
-   порт UDP 51820, панель управления TCP 51821).
-2. **`vpn1` и `vpn2` — зарубежные выходы** (задаются доменами
-   `wladmord-test1.duckdns.org` и `wladmord-test2.duckdns.org`, а не IP-адресами).
-3. Оба туннеля подняты одновременно. Клиентский трафик распределяется **50/50 по
-   соединениям** (механизм fwmark/connmark в iptables, не ECMP — ядро Linux
-   некорректно балансирует device-only маршруты).
-4. Если один выход недоступен — весь трафик автоматически переключается на второй.
-   Если оба недоступны — трафик блокируется (blackhole), утечки через прямой
-   выход нет.
+```
+                        ┌──────────────────────────────┐
+                        │  vpn-main.example.com        │
+                        │  (главный, XX.XX.XX.XX *)    │
+                        │                              │
+ клиенты WireGuard ────►│  wg-easy (docker)            │
+ (телефоны, роутеры)    │    клиенты 10.8.0.x          │
+                        │        │ SNAT 10.42.42.0/24   │
+                        │  wg-balance (балансировщик)  │
+                        │    ├─ туннель wg0 ──────────────► vpn1.example.com  (203.0.113.11)
+                        │    └─ туннель onedash ─────────► vpn2.example.com  (203.0.113.12)
+                        │                              │
+                        │  vpn-telegram-bot (управление│
+                        └──────────────────────────────┘
 
-Старая схема active/standby (wg-failover + wg-panel) **удалена**. Её бэкап и
-скрипт отката — в каталоге `backup-wg-failover/`.
-
-## Состав
-
-### `wg-balance/` — балансировщик выходов
-- `balance.py` — сервис балансировки: каждые 10 секунд проверяет оба выхода
-  (DNS + handshake WireGuard + HTTPS через интерфейс), управляет маршрутами
-  (таблицы 200/201/202, приоритеты правил ip rule 89–98) и метками iptables
-  (цепочки WG-BALANCE-V4/V6, маркировка 0x2/0x3, служебная маркировка 0x1).
-  Состояние пишется в `/run/wg-balance/status.json`.
-- `exits.ini` — настройки: пороги падения/восстановления, подсети клиентов,
-  таблицы маршрутизации, описания выходов (домены, конфиги, метки).
-- `wg-balance.service` — юнит systemd (Type=simple, Restart=always).
-
-Ключевые правила маршрутизации (устанавливаются скриптом):
-| pref | правило | назначение |
-|------|---------|------------|
-| 50 | `from 95.181.213.69 lookup main` | ответы сервисов хоста — напрямую |
-| 89 | `from 10.42.42.1 lookup main` | трафик шлюза подсети клиентов |
-| 90/91 | `fwmark 0x2/0x3 → таблицы выходов` | балансировка по меткам |
-| 97 | `fwmark 0x1 lookup main` | служебный трафик (ответы wg-easy: 51820/51821) |
-| 98 | `from 10.42.42.0/24 → таблица первого выхода` | fallback клиентского трафика |
-| 190/191 | `from <IP туннеля> → check-таблицы` | маршруты проверок балансировщика |
-
-> Важно: правило pref 97 (fwmark 0x1) обязано стоять **выше** pref 98 —
-> иначе ответы контейнера wg-easy (10.42.42.42) уходят в туннели, и клиенты
-> не могут установить соединение. Этот кейс был реальным инцидентом.
-
-### `wg-telegram-monitor/` — мониторинг и уведомления
-- `monitor.py` — раз в 30 секунд (таймер) проверяет оба выхода независимо от
-  балансировщика (DNS, интерфейс, handshake < 180 с, HTTPS через туннель),
-  сравнивает со статусом балансировщика и шлёт в Telegram: падение/восстановление
-  выхода, смену режима маршрутизации (balanced → single → none), отсутствие
-  данных балансировщика. Неотправленные сообщения складываются в очередь
-  (sqlite) и досылаются при восстановлении связи.
-- `exits.ini` — список выходов и порог неисправности.
-- `vpn-telegram-setup` — интерактивная настройка (token и chat ID вводятся
-  скрыто, сохраняются в `/etc/vpn-telegram-monitor/secrets.env` с правами 0600).
-- `vpn-telegram-monitor.service`, `.timer` — юниты systemd.
-
-### `wg-telegram-bot/` — бот управления клиентами
-- `bot.py` — Telegram-бот (только стандартная библиотека Python) для
-  управления клиентами wg-easy без входа в панель: список клиентов с
-  индикатором вкл/выкл, создание клиента (по имени из чата), выгрузка
-  конфигурации (.conf) и QR-кода, включение/отключение, удаление,
-  просмотр статуса балансировщика. Работает через wg-easy v15 API
-  (`/api/auth/password`, `/api/client`, …) с session-cookie и ре-логином
-  при 401. Доступ ограничен одним chat ID из secrets.env.
-  Клиент Bot API использует постоянные HTTPS-соединения (два: отдельное
-  для long-poll getUpdates и для отправки, с блокировкой) — роут до
-  api.telegram.org нестабилен, повторное TLS-рукопожатие давало задержки
-  до ~20 с. Ответ на callback-кнопку уходит в фоновом потоке, чтобы не
-  задерживать ответ пользователю.
-- `vpn-telegram-bot.service` — юнит systemd (Restart=always, TimeoutStopSec=45
-  — остановка ждёт завершения long-poll).
-
-Секреты (`/etc/vpn-telegram-bot/secrets.env`, 0600): TELEGRAM_BOT_TOKEN,
-TELEGRAM_CHAT_ID, WG_EASY_PASSWORD (пароль администратора wg-easy).
-
-### `wireguard/` — конфиги туннелей главного сервера
-- `wg0.conf` — туннель к vpn1 (`wladmord-test1.duckdns.org`).
-- `pool/onedash.conf` — туннель к vpn2 (`wladmord-test2.duckdns.org`).
-
-В обоих: `Table = off` (wg-quick не добавляет маршруты — ими управляет
-балансировщик). **Приватные ключи вырезаны**, на сервере хранятся в исходниках.
-
-### `scripts/`
-- `wg-balance-rollback` — экстренный откат: останавливает балансировщик,
-  поднимает туннели через wg-quick со старыми настройками, запускает
-  `backup-wg-failover/RESTORE.sh`.
-
-### `docs/server-state.txt`
-Дамп актуального состояния: правила `ip rule`, таблицы маршрутизации,
-`iptables-save` — эталон для сверки после изменений.
-
-### `backup-wg-failover/`
-Полный бэкап старой схемы active/standby (сделан 2026-11-13 перед установкой
-балансировщика): wg-failover (сервис + скрипт), исходные конфиги туннелей,
-`RESTORE.sh` для возврата к active/standby.
-
-## Установка (при развёртывании с нуля)
-
-```bash
-# 1. Балансировщик
-install -D -m755 wg-balance/balance.py /usr/local/lib/wg-balance/balance.py
-install -D -m644 wg-balance/exits.ini /etc/wg-balance/exits.ini
-install -D -m644 wg-balance/wg-balance.service /etc/systemd/system/wg-balance.service
-systemctl daemon-reload && systemctl enable --now wg-balance.service
-
-# 2. Telegram-мониторинг
-install -D -m755 wg-telegram-monitor/monitor.py /usr/local/lib/vpn-telegram-monitor/monitor.py
-install -D -m644 wg-telegram-monitor/exits.ini /etc/vpn-telegram-monitor/exits.ini
-install -D -m644 wg-telegram-monitor/vpn-telegram-monitor.service /etc/systemd/system/
-install -D -m644 wg-telegram-monitor/vpn-telegram-monitor.timer /etc/systemd/system/
-install -D -m755 wg-telegram-monitor/vpn-telegram-setup /usr/local/sbin/vpn-telegram-setup
-systemctl daemon-reload && systemctl enable --now vpn-telegram-monitor.timer
-/usr/local/sbin/vpn-telegram-setup   # ввод token и chat ID
-
-# 3. Telegram-бот управления клиентами
-install -D -m755 wg-telegram-bot/bot.py /usr/local/lib/vpn-telegram-bot/bot.py
-install -D -m644 wg-telegram-bot/vpn-telegram-bot.service /etc/systemd/system/
-mkdir -p /etc/vpn-telegram-bot && chmod 700 /etc/vpn-telegram-bot
-# secrets.env (0600): TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID, WG_EASY_PASSWORD
-systemctl daemon-reload && systemctl enable --now vpn-telegram-bot.service
+\* `XX.XX.XX.XX` — внешний IP адрес сервера (пример; в реальном конфиге —
+   домен или IP главного сервера). `203.0.113.11/12` — примеры адресов
+   зарубежных выходов.
 ```
 
-## Эксплуатация
+- **Главный сервер** — принимает клиентов WireGuard (wg-easy, контейнер).
+  Весь клиентский трафик равномерно распределяется по туннелям к зарубежным
+  выходам; если выход падает, нагрузка полностью уходит на живые.
+- **Выходы** — чистые зарубежные серверы с WireGuard и NAT
+  (пример: `vpn1.example.com`, `vpn2.example.com`).
 
-- Статус балансировщика: `cat /run/wg-balance/status.json` или
-  `systemctl status wg-balance`.
-- Журналы: `journalctl -u wg-balance -f`, `journalctl -u vpn-telegram-monitor -f`,
-  `journalctl -u vpn-telegram-bot -f`.
-- Проверка API wg-easy от имени бота: `python3 /usr/local/lib/vpn-telegram-bot/bot.py --selftest`
-  (создаёт и удаляет тестового клиента).
-- Откат к старой схеме: `scripts/wg-balance-rollback`.
+## Компоненты
 
-## Безопасность
+| Каталог | Назначение |
+|---|---|
+| `wg-balance/` | Балансировщик: policy routing, fwmark, health-check туннелей, динамические выходы |
+| `wg-telegram-bot/` | Telegram-бот: клиенты, QR/конфиги, туннели, закрепления, установка новых серверов |
+| `scripts/` | Хелперы деплоя и SSH (пароль только через переменную окружения) |
 
-- Пароли, токены Telegram и приватные ключи WireGuard **не хранятся** в
-  репозитории — только на сервере (secrets.env — права 0600).
-- Публичные ключи и IP-адреса считаются публичной информацией.
+## Адресация (пример)
+
+- клиенты wg-easy: `10.8.0.0/24` (+ ULA `fdcc:ad94:bacf:61a3::/64`);
+- клиентский трафик на хосте: `10.42.42.0/24` (мост к контейнеру wg-easy);
+- адреса туннелей: `10.8.0.2/32`, `10.8.0.3/32`, … + `fdcc:ad94:bacf:61a4::cafe:N/128`;
+- важно: у нового туннеля адреса не должны пересекаться с существующими
+  туннелями и клиентами (бот подбирает их сам).
+
+## Установка (главный сервер, Debian/Ubuntu)
+
+1. **wg-easy** — по официальной документации (docker). Endpoint у клиентов —
+   домен главного сервера, порт 51820/udp.
+2. **Балансировщик**:
+   ```bash
+   mkdir -p /usr/local/lib/wg-balance /etc/wg-balance/exits.d /run/wg-balance
+   cp wg-balance/balance.py /usr/local/lib/wg-balance/ && chmod 755 /usr/local/lib/wg-balance/balance.py
+   cp wg-balance/exits.ini /etc/wg-balance/   # правишь host/config под свои выходы
+   cp wg-balance/wg-balance.service /etc/systemd/system/
+   systemctl enable --now wg-balance
+   ```
+3. **Telegram-бот**:
+   ```bash
+   mkdir -p /usr/local/lib/vpn-telegram-bot /etc/vpn-telegram-bot
+   cp wg-telegram-bot/bot.py /usr/local/lib/vpn-telegram-bot/
+   cp -r wg-telegram-bot/vendor /usr/local/lib/vpn-telegram-bot/
+   cp wg-telegram-bot/vpn-telegram-bot.service /etc/systemd/system/
+   cat > /etc/vpn-telegram-bot/secrets.env <<'EOF'
+   TELEGRAM_BOT_TOKEN=...
+   TELEGRAM_CHAT_ID=...
+   WG_EASY_URL=http://127.0.0.1:51821
+   WG_EASY_PASSWORD=...
+   EOF
+   chmod 600 /etc/vpn-telegram-bot/secrets.env
+   systemctl enable --now vpn-telegram-bot
+   ```
+
+## Telegram-бот
+
+- **📋 Клиенты** — список, создание, включение/отключение, удаление,
+  выгрузка `.conf` и QR-кода (PNG).
+- **🚇 Туннели** — статус выходов и какой клиент через какой туннель идёт
+  (по живой выборке трафика).
+- **🚇 Туннель** (в карточке клиента) — закрепление клиента за приоритетным
+  туннелем; при недоступности туннеля клиент автоматически уходит на живой.
+  Действует на новые соединения (установленные сессии сохраняют туннель до
+  переподключения).
+- **📤 Загрузить туннель** — прислать wg-quick `.conf` как документ; файл
+  попадает в `/etc/wg-balance/exits.d/` и включается в балансировку за
+  ~10–20 секунд. Имя файла = имя интерфейса; обязателен `Endpoint = host:port`;
+  опционально `# label = Имя`. Максимум 5 выходов. Удаление файла убирает туннель.
+- **🛠 Новый сервер** — мастер установки WireGuard на свежий сервер по SSH
+  (IP/домен, логин, пароль — сообщение удаляется из чата): ставит пакет,
+  генерирует ключи, включает форвардинг/NAT, создаёт туннель с
+  непересекающимися адресами. IPv6 на новом сервере необязателен: если его нет,
+  туннель будет v4-only (балансировщик не будет слать через него IPv6-трафик).
+  В конце — на выбор: получить `.conf` файлом или сразу включить в балансировку.
+
+## Маршрутизация (кратко)
+
+- mangle PREROUTING: SNAT-маппинг клиентов (`10.8.0.X → 10.42.42.(128+X)`
+  внутри контейнера wg-easy) → хост видит каждого клиента отдельно;
+- fwmark на соединение + round-robin по живым выходам, таблицы
+  маршрутизации 200+ (v4) / 201+ (v6), приоритеты ip rule 45+/90+;
+- недоступный выход: его таблица перенацеливается на живой (failover
+  закреплённых клиентов без смены меток);
+- Telegram-трафик самого хоста (bot API) идёт через туннели с SNAT
+  (цепочка `WG-BALANCE-TG-SNAT`), балансируясь вместе с клиентами.
+
+## Деплой после правок
+
+```bash
+SSH_PASSWORD='<пароль>' python3 scripts/deploy-balance.py vpn-main.example.com
+SSH_PASSWORD='<пароль>' python3 scripts/deploy-bot.py vpn-main.example.com
+```

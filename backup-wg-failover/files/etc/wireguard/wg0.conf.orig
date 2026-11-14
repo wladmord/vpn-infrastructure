@@ -1,8 +1,9 @@
+# Внешние IP обезличены: XX.XX.XX.XX — пример (внешний IP адрес сервера).
 [Interface]
 PrivateKey = <REDACTED-ХРАНИТСЯ-НА-СЕРВЕРЕ>
 Address = 10.8.0.2/32, fdcc:ad94:bacf:61a4::cafe:2/128
-PostDown = ip rule del pref 100 from 95.181.213.69/32 lookup main
-PostUp = ip rule add pref 100 from 95.181.213.69/32 lookup main
+PostDown = ip rule del pref 100 from XX.XX.XX.XX/32 lookup main
+PostUp = ip rule add pref 100 from XX.XX.XX.XX/32 lookup main
 PostUp = iptables -t mangle -C PREROUTING -j CONNMARK --restore-mark 2>/dev/null || iptables -t mangle -I PREROUTING 1 -j CONNMARK --restore-mark
 PostUp = iptables -t mangle -C PREROUTING -i eth0 -p tcp --dport 51821 -m conntrack --ctstate NEW -j CONNMARK --set-mark 0x1 2>/dev/null || iptables -t mangle -I PREROUTING 2 -i eth0 -p tcp --dport 51821 -m conntrack --ctstate NEW -j CONNMARK --set-mark 0x1
 PostUp = iptables -t mangle -C PREROUTING -i eth0 -p tcp --dport 9090 -m conntrack --ctstate NEW -j CONNMARK --set-mark 0x1 2>/dev/null || iptables -t mangle -I PREROUTING 2 -i eth0 -p tcp --dport 9090 -m conntrack --ctstate NEW -j CONNMARK --set-mark 0x1
@@ -16,4 +17,4 @@ PublicKey = C+gg8iC6JXpdm3R0yXD95g+usNWtjGggMcgnJfTfGXc=
 PresharedKey = <REDACTED>
 AllowedIPs = 0.0.0.0/0, ::/0
 PersistentKeepalive = 0
-Endpoint = 212.113.102.100:51820
+Endpoint = XX.XX.XX.XX:51820

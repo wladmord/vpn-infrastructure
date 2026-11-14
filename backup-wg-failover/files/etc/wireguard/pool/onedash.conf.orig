@@ -1,10 +1,11 @@
+# Внешние IP обезличены: XX.XX.XX.XX — пример (внешний IP адрес сервера).
 [Interface]
 PrivateKey = <REDACTED-ХРАНИТСЯ-НА-СЕРВЕРЕ>
 Address = 10.8.0.3/32, fdcc:ad94:bacf:61a4::cafe:3/128
 # wg-panel-route
-PostUp = ip rule add pref 100 from 95.181.213.69/32 lookup main
+PostUp = ip rule add pref 100 from XX.XX.XX.XX/32 lookup main
 PostUp = ip rule add pref 101 from 10.42.42.0/24 lookup main
-PostDown = ip rule del pref 100 from 95.181.213.69/32 lookup main
+PostDown = ip rule del pref 100 from XX.XX.XX.XX/32 lookup main
 PostDown = ip rule del pref 101 from 10.42.42.0/24 lookup main
 MTU = 1420
 DNS = 1.1.1.1, 2606:4700:4700::1111
@@ -14,4 +15,4 @@ PublicKey = mbeJB6JMu0Nbw1dDjJdFjx6hk7GwssHQYZBJ+4IU3FY=
 PresharedKey = <REDACTED>
 AllowedIPs = 0.0.0.0/0, ::/0
 PersistentKeepalive = 0
-Endpoint = 195.82.146.86:51820
+Endpoint = XX.XX.XX.XX:51820
