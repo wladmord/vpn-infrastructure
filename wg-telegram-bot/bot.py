@@ -410,6 +410,12 @@ class Bot:
         self.awaiting_conf = False
         self.wizard = None       # мастер установки WireGuard на новый сервер
         self.provision = None    # результат провижининга (slug, host, conf)
+        self.exit_login = secrets.get('EXIT_SSH_LOGIN', 'root')
+        self.exit_password = secrets.get('EXIT_SSH_PASSWORD', '')
+        self.exit_passwords = {
+            key.rsplit('_', 1)[-1].lower(): value
+            for key, value in secrets.items()
+            if key.startswith('EXIT_SSH_PASSWORD_') and value}
 
     # ---- keyboards
     @staticmethod
@@ -422,6 +428,7 @@ class Bot:
             {'text': '🚇 Туннели', 'callback_data': 'menu:tunnels'},
         ], [
             {'text': '🛠 Новый сервер', 'callback_data': 'menu:newserver'},
+            {'text': '🔄 Перезагрузка', 'callback_data': 'menu:reboot'},
         ]]}
 
     def clients_keyboard(self, clients):
@@ -1249,6 +1256,80 @@ class Bot:
         self.send_qr(client_id)
 
     # ---- dispatch
+    # ---- перезагрузка серверов
+    def show_reboot_menu(self):
+        rows = [[{'text': '🖥 Главный сервер', 'callback_data': 'rebootask:main'}]]
+        status = self.read_status()
+        if status:
+            for exit_info in status.get('exits', []):
+                rows.append([{
+                    'text': f"🖥 {exit_info['label']}",
+                    'callback_data': f"rebootask:{exit_info['slug']}",
+                }])
+        rows.append([{'text': '⬅️ В меню', 'callback_data': 'menu:root'}])
+        self.tg.send_message(
+            self.chat_id,
+            '🔄 Перезагрузка сервера — выбери, какой:\n\n'
+            '⚠️ Главный: весь VPN, панель и боты будут недоступны ~1 минуту.\n'
+            '⚠️ Выход: клиенты автоматически перейдут на живой туннель.',
+            reply_markup={'inline_keyboard': rows})
+
+    def ask_reboot(self, target):
+        name = 'Главный сервер'
+        if target != 'main':
+            status = self.read_status()
+            name = next((e['label'] for e in (status or {}).get('exits', [])
+                         if e['slug'] == target), target)
+        self.tg.send_message(
+            self.chat_id, f'Перезагрузить «{name}»? Действие начнётся сразу.',
+            reply_markup={'inline_keyboard': [[
+                {'text': '⚠️ Да, перезагрузить', 'callback_data': f'rebootgo:{target}'},
+                {'text': 'Отмена', 'callback_data': 'menu:root'},
+            ]]})
+
+    def do_reboot(self, target):
+        if target == 'main':
+            self.tg.send_message(
+                self.chat_id, '🔄 Перезагружаю главный сервер. Всё поднимется само '
+                              'через ~1 минуту, боты вернутся в чат.')
+            log('main server reboot requested via telegram bot')
+            subprocess.Popen('nohup bash -c "sleep 4; reboot" >/dev/null 2>&1 &',
+                             shell=True)
+            return
+        password = self.exit_passwords.get(target) or self.exit_password
+        if not password:
+            self.tg.send_message(
+                self.chat_id, '❌ Не заданы SSH-доступы к этому серверу: добавь '
+                              f'EXIT_SSH_PASSWORD_{target.upper().replace("-", "_")} '
+                              'в /etc/vpn-telegram-bot/secrets.env.')
+            return
+        status = self.read_status()
+        host = next((e['host'] for e in (status or {}).get('exits', [])
+                     if e['slug'] == target), None)
+        if not host:
+            self.tg.send_message(self.chat_id, '❌ Сервер не найден в конфигурации выходов.')
+            return
+        try:
+            import paramiko
+            ssh = paramiko.SSHClient()
+            ssh.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+            ssh.connect(host, 22, self.exit_login, password,
+                        timeout=15, banner_timeout=15, auth_timeout=15)
+            ssh.exec_command('nohup bash -c "sleep 2; reboot" '
+                             '>/dev/null 2>&1 &')
+            ssh.close()
+        except Exception as exc:
+            log(f'reboot {target} failed: {exc}')
+            self.tg.send_message(self.chat_id, f'❌ Не удалось подключиться к {host}: {exc}')
+            return
+        log(f'reboot sent (telegram): {target} ({host})')
+        self.tg.send_message(
+            self.chat_id,
+            f'🔄 Команда перезагрузки отправлена: «{target}» ({host}).\n'
+            'Балансировщик уже переключил клиентов на живой выход; сервер '
+            'вернётся примерно через минуту. Проверь «🌐 Статус выходов».',
+            reply_markup=self.main_menu())
+
     def handle_callback(self, callback):
         callback_id = callback['id']
         data = callback.get('data', '')
@@ -1267,6 +1348,12 @@ class Bot:
             self.start_tunnel_upload()
         elif data == 'menu:newserver':
             self.start_newserver()
+        elif data == 'menu:reboot':
+            self.show_reboot_menu()
+        elif data.startswith('rebootask:'):
+            self.ask_reboot(data.split(':', 1)[1])
+        elif data.startswith('rebootgo:'):
+            self.do_reboot(data.split(':', 1)[1])
         elif data == 'srv:file':
             self.provision_send_file()
         elif data == 'srv:add':
