@@ -1,0 +1,14 @@
+[Unit]
+Description=VK bot for VPN client management (wg-easy)
+After=network-online.target docker.service wg-balance.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 /usr/local/lib/vpn-vk-bot/vk_bot.py
+Restart=always
+RestartSec=5
+TimeoutStopSec=30
+
+[Install]
+WantedBy=multi-user.target
