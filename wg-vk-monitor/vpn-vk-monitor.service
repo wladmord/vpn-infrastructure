@@ -1,0 +1,12 @@
+[Unit]
+Description=VK monitor for WireGuard exits
+Wants=network-online.target
+After=network-online.target wg-failover.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /usr/local/lib/vpn-vk-monitor/monitor.py
+User=root
+Group=root
+TimeoutStartSec=90
+Nice=10

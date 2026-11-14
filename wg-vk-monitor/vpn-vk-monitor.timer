@@ -1,0 +1,12 @@
+[Unit]
+Description=Run VK WireGuard monitor periodically
+
+[Timer]
+OnBootSec=30
+OnUnitActiveSec=30
+AccuracySec=5
+Persistent=true
+Unit=vpn-vk-monitor.service
+
+[Install]
+WantedBy=timers.target
