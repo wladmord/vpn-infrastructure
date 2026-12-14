@@ -13,16 +13,6 @@
 - файлы (.conf/QR) принимаются/отправляются как документы;
 - удаление чужого сообщения (пароль) в личном диалоге с сообществом
   не гарантируется — после провижининга пароль рекомендуется сменить.
-
-Активация нового сообщества (по опыту):
-- «Работа с API» → «Сообщения сообщества» — включить;
-- «Настройки» → «Сообщения» → «Возможности ботов» — включить (иначе
-  messages.send с клавиатурой в чате: ошибка 912);
-- события long poll: groups.setLongPollSettings(enabled=1, message_new=1)
-  (по умолчанию у нового сообщества все события выключены);
-- peer_id чата в events приходит ПОЛОЖИТЕЛЬНЫМ (2000000000+chat_id);
-  отрицательный peer VK отклоняет (ошибка 901 при отправке);
-- сообщество должно быть добавлено в чат как участник.
 """
 import json
 import re
@@ -173,7 +163,7 @@ def grid_kb(pairs, per_row=4, footer=None):
         ])
     if footer:
         buttons.append([{'action': {'type': 'text', 'label': footer[0],
-                                    'payload': json.dumps({'cmd': footer[1]})}}])
+                                    'payload': json.dumps({'cmd': footer[1])}}])
     return {'one_time': False, 'buttons': buttons}
 
 
@@ -202,7 +192,8 @@ class Bot:
     def main_menu():
         return grid_kb([('📋 Клиенты', 'clients'), ('🌐 Статус выходов', 'status'),
                         ('🚇 Туннели', 'tunnels'), ('📤 Загрузить туннель', 'upload'),
-                        ('🛠 Новый сервер', 'newserver'), ('🔄 Перезагрузка', 'reboot')],
+                        ('🛠 Новый сервер', 'newserver'), ('🔄 Перезагрузка', 'reboot'),
+                        ('♻️ Восстановление', 'restore')],
                        2)
 
     # ---- helpers
@@ -618,6 +609,106 @@ class Bot:
                   'вернётся примерно через минуту. Проверь «🌐 Статус выходов».',
                   self.main_menu())
 
+    # ---- восстановление из бэкапа
+    RESTORE_MAIN_DOMAIN = 'test0.duckdns.org'
+    RESTORE_SOURCE_LABEL = '💾 Домашний сервер'
+    RESTORE_REPORT = Path('/run/vpn-restore-last-report.txt')
+
+    def restore_domains(self):
+        """Домен каждого сервера: главный + выходы из статуса балансировщика."""
+        domains = {'main': self.RESTORE_MAIN_DOMAIN}
+        status = core.read_status()
+        for exit_info in (status or {}).get('exits', []):
+            if exit_info.get('host'):
+                domains[exit_info['slug']] = exit_info['host']
+        return domains
+
+    def show_restore_menu(self):
+        domains = self.restore_domains()
+        pairs = [('🖥 Главный сервер', 'restoreask:main')]
+        status = core.read_status()
+        if status:
+            for exit_info in status.get('exits', []):
+                pairs.append((f"🖥 {exit_info['label']}"[:32],
+                              f"restoreask:{exit_info['slug']}"))
+        pairs.append(('⬅️ Меню', 'menu'))
+        self.send('♻️ Восстановление сервера из бэкапа — выбери, какой:\n\n'
+                  'Будет восстановлен последний ночной снапшот. Текущее '
+                  'состояние цели перед перезаписью сохраняется в '
+                  '/root/restore-backup-<время> на самой цели.',
+                  grid_kb(pairs, 2))
+
+    def ask_restore(self, slug):
+        domains = self.restore_domains()
+        domain = domains.get(slug)
+        if not domain:
+            self.send('❌ Сервер не найден в конфигурации.')
+            return
+        self.send(f'Восстановить «{domain}»?\n'
+                  f'Источник: {self.RESTORE_SOURCE_LABEL}',
+                  kb(('⚠️ Да, восстановить', f'restorego:{slug}'),
+                     ('Отмена', 'menu')))
+
+    def do_restore(self, slug):
+        domains = self.restore_domains()
+        domain = domains.get(slug)
+        if not domain:
+            self.send('❌ Сервер не найден в конфигурации.')
+            return
+        self.send(f'♻️ Восстановление «{domain}» запущено. Обычно занимает '
+                  '1–3 минуты.\nЕсли восстанавливается главный сервер, боты '
+                  'перезапустятся — итоговый отчёт придёт сразу после их '
+                  'возвращения.')
+        threading.Thread(target=self._restore_worker, args=(slug, domain),
+                         daemon=True).start()
+
+    def _restore_worker(self, slug, domain):
+        # Запуск через systemd-run: скрипт живёт в отдельном юните и
+        # переживает перезапуск ботов (для цели main они перезапускаются
+        # внутри скрипта). Отчёт пишет сам скрипт в RESTORE_REPORT.
+        unit = f'vpn-restore-{int(time.time())}'
+        try:
+            subprocess.run(
+                ['systemd-run', '--collect', '--wait', f'--unit={unit}',
+                 '/usr/local/sbin/vpn-restore.sh', domain, 'latest'],
+                capture_output=True, text=True, timeout=1200)
+        except Exception as exc:
+            core.log(f'restore run failed: {exc}')
+            return
+        # Если мы выжили (цель — не главный сервер), доставляем отчёт сразу.
+        # Для главного сервера этот поток погибает вместе с ботом — отчёт
+        # дочитается при старте (send_pending_restore_report).
+        self._deliver_restore_report(delayed_cleanup=True)
+
+    def _deliver_restore_report(self, delayed_cleanup=False):
+        """Отправить отчёт из файла, если он свежий. Удаление — с задержкой,
+        чтобы второй бот успел тоже его прочитать."""
+        try:
+            if not self.RESTORE_REPORT.exists():
+                return
+            age = time.time() - self.RESTORE_REPORT.stat().st_mtime
+            if age > 1800:
+                self.RESTORE_REPORT.unlink()
+                return
+            report = self.RESTORE_REPORT.read_text(encoding='utf-8')
+            self.send(report, self.main_menu())
+            if delayed_cleanup:
+                threading.Timer(120, self._cleanup_restore_report).start()
+        except Exception as exc:
+            core.log(f'restore report send failed: {exc}')
+
+    def _cleanup_restore_report(self):
+        try:
+            if self.RESTORE_REPORT.exists():
+                self.RESTORE_REPORT.unlink()
+        except Exception as exc:
+            core.log(f'restore report cleanup failed: {exc}')
+
+    def send_pending_restore_report(self):
+        # cleanup с задержкой: второй бот тоже стартует и должен успеть
+        # прочитать файл, чтобы его чат получил отчёт.
+        self._deliver_restore_report(delayed_cleanup=True)
+
     # ---- действия с клиентом
     def send_config(self, client_id):
         client = next((c for c in (self.wg.list_clients() or [])
@@ -719,6 +810,12 @@ class Bot:
             self.start_newserver()
         elif cmd == 'reboot':
             self.show_reboot_menu()
+        elif cmd == 'restore':
+            self.show_restore_menu()
+        elif cmd.startswith('restoreask:'):
+            self.ask_restore(cmd.split(':', 1)[1])
+        elif cmd.startswith('restorego:'):
+            self.do_restore(cmd.split(':', 1)[1])
         elif cmd.startswith('rebootask:'):
             self.ask_reboot(cmd.split(':', 1)[1])
         elif cmd.startswith('rebootgo:'):
@@ -801,6 +898,7 @@ class Bot:
             core.log('ERROR: cannot login to wg-easy API')
             sys.exit(1)
         core.log(f'logged in to wg-easy; vk bot ready for peer {self.peer_id}')
+        self.send_pending_restore_report()
         threading.Thread(target=self.maintenance_loop, daemon=True).start()
         server = key = ts = None
         while not STOP:
@@ -847,7 +945,7 @@ def self_test():
     keyboard = Bot.main_menu()
     assert keyboard['one_time'] is False
     labels = [b['action']['label'] for row in keyboard['buttons'] for b in row]
-    assert len(labels) == 6, labels
+    assert len(labels) == 7, labels
     payload = json.loads(keyboard['buttons'][0][0]['action']['payload'])
     assert payload['cmd'] == 'clients'
     pad = numpad()
