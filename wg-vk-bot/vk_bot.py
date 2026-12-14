@@ -163,7 +163,7 @@ def grid_kb(pairs, per_row=4, footer=None):
         ])
     if footer:
         buttons.append([{'action': {'type': 'text', 'label': footer[0],
-                                    'payload': json.dumps({'cmd': footer[1])}}])
+                                    'payload': json.dumps({'cmd': footer[1]})}}])
     return {'one_time': False, 'buttons': buttons}
 
 
