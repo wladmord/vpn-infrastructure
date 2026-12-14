@@ -1,0 +1,11 @@
+[Unit]
+Description=Run net-guard every 30 seconds
+
+[Timer]
+OnBootSec=90
+OnUnitActiveSec=30
+RandomizedDelaySec=5
+Unit=net-guard.service
+
+[Install]
+WantedBy=timers.target
