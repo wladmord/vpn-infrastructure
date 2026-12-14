@@ -420,18 +420,16 @@ class Bot:
     # ---- keyboards
     @staticmethod
     def main_menu():
-        return {'inline_keyboard': [[
-            {'text': '📋 Клиенты', 'callback_data': 'menu:clients'},
-            {'text': '➕ Новый клиент', 'callback_data': 'menu:new'},
-        ], [
-            {'text': '🌐 Статус выходов', 'callback_data': 'menu:status'},
-            {'text': '🚇 Туннели', 'callback_data': 'menu:tunnels'},
-        ], [
-            {'text': '🛠 Новый сервер', 'callback_data': 'menu:newserver'},
-            {'text': '🔄 Перезагрузка', 'callback_data': 'menu:reboot'},
-        ], [
-            {'text': '♻️ Восстановление', 'callback_data': 'menu:restore'},
-        ]]}
+        'Постоянная клавиатура главного меню: кнопки закреплены под полем ввода и видны всегда (как в VK). Нажатие присылает текст сообщением — см. MENU_ACTIONS в handle_message.'
+        return {
+            'keyboard': [
+                [{'text': '📋 Клиенты'}, {'text': '➕ Новый клиент'}],
+                [{'text': '🌐 Статус выходов'}, {'text': '🚇 Туннели'}],
+                [{'text': '📤 Загрузить туннель'}, {'text': '🛠 Новый сервер'}],
+                [{'text': '🔄 Перезагрузка'}, {'text': '♻️ Восстановление'}],
+            ],
+            'resize_keyboard': True,
+        }
 
     # ---- восстановление из бэкапа
     RESTORE_MAIN_DOMAIN = 'test0.duckdns.org'
@@ -1236,6 +1234,11 @@ class Bot:
                                  f"снаружи (фаервол хостера).")
 
     # ---- handlers
+    def start_new_client(self):
+        self.awaiting_name = True
+        self.awaiting_conf = False
+        self.tg.send_message(self.chat_id, 'Введи имя нового клиента (латиница/цифры/дефис):')
+
     def handle_start(self):
         self.wizard = None
         self.tg.send_message(
@@ -1481,9 +1484,7 @@ class Bot:
             _, client_id, slug = data.split(':', 2)
             self.set_tunnel(int(client_id), slug)
         elif data == 'menu:new':
-            self.awaiting_name = True
-            self.awaiting_conf = False
-            self.tg.send_message(self.chat_id, 'Введи имя нового клиента (латиница/цифры/дефис):')
+            self.start_new_client()
         elif data.startswith('client:'):
             self.show_client(int(data.split(':', 1)[1]))
         elif data.startswith('config:'):
@@ -1525,8 +1526,24 @@ class Bot:
             self.awaiting_name = False
             self.create_client_flow(text)
             return
-        if text in ('/start', '/menu'):
+        if text in ('/start', '/menu', 'меню', 'Меню'):
             self.handle_start()
+            return
+        # Постоянные кнопки главного меню (reply keyboard) присылают свой текст.
+        if text == '➕ Новый клиент':
+            self.start_new_client()
+            return
+        menu_actions = {
+            '📋 Клиенты': self.show_clients,
+            '🌐 Статус выходов': self.show_status,
+            '🚇 Туннели': self.show_tunnels,
+            '📤 Загрузить туннель': self.start_tunnel_upload,
+            '🛠 Новый сервер': self.start_newserver,
+            '🔄 Перезагрузка': self.show_reboot_menu,
+            '♻️ Восстановление': self.show_restore_menu,
+        }
+        if text in menu_actions:
+            menu_actions[text]()
         else:
             self.handle_start()
 
