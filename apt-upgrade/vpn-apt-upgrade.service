@@ -1,0 +1,9 @@
+[Unit]
+Description=APT upgrade + reboot (scheduled, vpn-apt-upgrade.timer)
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/vpn-apt-upgrade.sh
+# Если apt завис — перезагрузим всё равно (защита от зависшего таймера)
+TimeoutStartSec=2400
+TimeoutStopSec=60
