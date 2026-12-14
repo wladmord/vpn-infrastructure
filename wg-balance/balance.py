@@ -273,12 +273,14 @@ def ensure_balance_chain(command, chain, subnet, exits, pins):
         # Выходы без IPv6 не участвуют в v6-распределении: их метки
         # привели бы v6-трафик в туннель без v6-выхода (чёрная дыра).
         exits = [e for e in exits if e.get('has_v6', True)]
+        # Пины - хост-маппинг IPv4 (10.42.42.x); в v6-цепочке они не валидны и ломали её заполнение.
+        pins = {}
     run([command, '-t', 'mangle', '-N', chain], timeout=5)
     run([command, '-t', 'mangle', '-F', chain], timeout=5)
     rules = []
     # 1) Закрепления: клиент (хост-видимый адрес из SNAT-маппинга) всегда
     # через свой выход. Правило без guard'а mark=0 — постоянная метка не
-    # флиппает поток. Failover при смерти приоритетного туннеля даёт
+    # флипает поток. Failover при смерти приоритетного туннеля даёт
     # перенацеливание таблиц маршрутизации (update_routes).
     pin_marks = {}
     for ip, slug in pins.items():
@@ -374,7 +376,7 @@ def ensure_base_rules(settings, exits, pins):
     gateway_v6 = str(settings['gateway_v6'])
     # Telegram-трафик самого хоста (bot API) идёт по тем же меткам, что и
     # клиентский, поэтому правила fwmark должны стоять ВЫШЕ pref 50
-    # (from XX.XX.XX.XX (внешний IP адрес сервера) lookup main), иначе хостовый трафик уходит напрямую.
+    # (from 203.0.113.10 lookup main), иначе хостовый трафик уходит напрямую.
     for index, exit_info in enumerate(exits):
         pref = 45 + index
         mark = f'0x{exit_info["mark"]:x}'
@@ -475,7 +477,7 @@ def ensure_telegram_snat(exits, targets):
     # Пометка в mangle OUTPUT заставляет ядро повторно выбрать маршрут
     # через fwmark-таблицу, но НЕ переписывает src пакета: сокет уже
     # унаследовал публичный адрес (pref 50) ещё до установки метки.
-    # Поэтому помеченный пакет уходил бы в туннель с src=XX.XX.XX.XX (внешний IP адрес сервера)
+    # Поэтому помеченный пакет уходил бы в туннель с src=203.0.113.10
     # и зарубежный узел его отбрасывал. SNAT в POSTROUTING решает это
     # окончательно: src становится адресом туннеля. Защита
     # addrtype --src-type LOCAL не даёт правилу задеть форвардный
@@ -555,8 +557,8 @@ def set_route(family, table, interface, source=None):
     if source:
         # Предпочтительный src критичен для трафика, помеченного в OUTPUT
         # (бот/мониторинг): сокет уже успевает унаследовать публичный адрес
-        # через pref 50 (from XX.XX.XX.XX (внешний IP адрес сервера)), и без prefsrc пакет ушёл бы
-        # в туннель с src=XX.XX.XX.XX (внешний IP адрес сервера) — зарубежный узел такие пакеты
+        # через pref 50 (from 203.0.113.10), и без prefsrc пакет ушёл бы
+        # в туннель с src=203.0.113.10 — зарубежный узел такие пакеты
         # отбрасывает (inbound AllowedIPs), соединение зависает.
         command += ['src', source]
     result = run(command, timeout=10)
