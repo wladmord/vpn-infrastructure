@@ -1,0 +1,2 @@
+# Синхронизация endpoint туннелей с DNS (смена IP у провайдера)
+*/2 * * * * root /usr/local/sbin/vpn-sync-endpoints.sh >/dev/null 2>&1

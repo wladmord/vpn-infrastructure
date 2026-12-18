@@ -1,0 +1,2 @@
+# Самообновление duckdns-записи этого сервера (смена IP у провайдера)
+*/5 * * * * root DOMAIN=vpn3 /usr/local/sbin/duckdns-selfupdate.sh >/dev/null 2>&1

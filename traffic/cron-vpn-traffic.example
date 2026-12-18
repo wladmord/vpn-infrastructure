@@ -1,0 +1,2 @@
+# Статистика трафика VPN: интерфейсы, клиенты, выходные сервера
+*/5 * * * * root /usr/local/sbin/vpn-traffic-collect

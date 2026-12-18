@@ -1,0 +1,3 @@
+#!/bin/bash
+# Сбор статистики трафика (см. /usr/local/lib/vpn-traffic/traffic.py)
+exec /usr/bin/python3 -c "import sys; sys.path.insert(0, '/usr/local/lib/vpn-traffic'); import traffic; traffic.collect()"
