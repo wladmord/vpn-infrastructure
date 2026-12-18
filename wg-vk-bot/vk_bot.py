@@ -163,7 +163,7 @@ def grid_kb(pairs, per_row=4, footer=None):
         ])
     if footer:
         buttons.append([{'action': {'type': 'text', 'label': footer[0],
-                                    'payload': json.dumps({'cmd': footer[1]})}}])
+                                    'payload': json.dumps({'cmd': footer[1])}}}])
     return {'one_time': False, 'buttons': buttons}
 
 
@@ -191,7 +191,8 @@ class Bot:
     @staticmethod
     def main_menu():
         return grid_kb([('📋 Клиенты', 'clients'), ('🌐 Статус выходов', 'status'),
-                        ('🚇 Туннели', 'tunnels'), ('📤 Загрузить туннель', 'upload'),
+                        ('🚇 Туннели', 'tunnels'), ('📊 Трафик', 'traffic'),
+                        ('📤 Загрузить туннель', 'upload'),
                         ('🛠 Новый сервер', 'newserver'), ('🔄 Перезагрузка', 'reboot'),
                         ('♻️ Восстановление', 'restore')],
                        2)
@@ -204,6 +205,29 @@ class Bot:
         return next((e['label'] for e in exits if e['slug'] == slug), slug)
 
     # ---- клиенты
+    # ---- трафик
+    def show_traffic(self):
+        sys.path.insert(0, '/usr/local/lib/vpn-traffic')
+        import traffic
+        self.send(traffic.render_summary(),
+                  grid_kb([('👥 По клиентам', 'traf_clients'),
+                           ('🖥 По серверам', 'traf_exits')], 2,
+                          footer=('⬅️ Меню', 'menu')))
+
+    def show_traffic_clients(self):
+        sys.path.insert(0, '/usr/local/lib/vpn-traffic')
+        import traffic
+        self.send(traffic.render_clients(),
+                  grid_kb([('🖥 По серверам', 'traf_exits')], 1,
+                          footer=('📊 Общий', 'traffic')))
+
+    def show_traffic_exits(self):
+        sys.path.insert(0, '/usr/local/lib/vpn-traffic')
+        import traffic
+        self.send(traffic.render_exits(),
+                  grid_kb([('👥 По клиентам', 'traf_clients')], 1,
+                          footer=('📊 Общий', 'traffic')))
+
     def show_clients(self):
         clients = self.wg.list_clients()
         if clients is None:
@@ -542,7 +566,7 @@ class Bot:
             data.get('route_mode'), data.get('route_mode'))
         lines = [f'Режим: {mode}']
         for exit_info in data.get('exits', []):
-            mark = EMOJI_ON if exit_info.get('healthy') else EMOJI_OFF
+            mark = EMOJI_ON if exit_info.get('enabled') is not False and exit_info.get('healthy') else EMOJI_OFF
             lines.append(f"{mark} {exit_info['label']} — {exit_info['host']}")
         self.send('\n'.join(lines), self.main_menu())
 
@@ -804,6 +828,12 @@ class Bot:
             self.show_status()
         elif cmd == 'tunnels':
             self.show_tunnels()
+        elif cmd == 'traffic':
+            self.show_traffic()
+        elif cmd == 'traf_clients':
+            self.show_traffic_clients()
+        elif cmd == 'traf_exits':
+            self.show_traffic_exits()
         elif cmd == 'upload':
             self.start_upload()
         elif cmd == 'newserver':
@@ -945,7 +975,7 @@ def self_test():
     keyboard = Bot.main_menu()
     assert keyboard['one_time'] is False
     labels = [b['action']['label'] for row in keyboard['buttons'] for b in row]
-    assert len(labels) == 7, labels
+    assert len(labels) == 8, labels
     payload = json.loads(keyboard['buttons'][0][0]['action']['payload'])
     assert payload['cmd'] == 'clients'
     pad = numpad()
