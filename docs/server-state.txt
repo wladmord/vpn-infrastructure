@@ -1,8 +1,4 @@
-# Дамп состояния главного сервера (2026-11-13, после ввода балансировщика)
-# Эталон для сверки после изменений.
-# XX.XX.XX.XX — пример: внешний IP адрес сервера.
-
-=== RESTORE.sh (откат к active/standby) ===
+/root/backup-before-wg-balance-20261113-163817
 #!/usr/bin/env bash
 set -euo pipefail
 BACKUP_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -22,10 +18,9 @@ systemctl daemon-reload
 wg-quick up /etc/wireguard/wg0.conf
 systemctl enable --now wg-failover.service
 systemctl restart wg-failover.service
-
-=== ip rule show ===
+===RULES===
 0:	from all lookup local
-50:	from XX.XX.XX.XX lookup main
+50:	from 203.0.113.10 lookup main
 89:	from 10.42.42.1 lookup main
 90:	from all fwmark 0x2 lookup 200
 91:	from all fwmark 0x3 lookup 201
@@ -35,23 +30,19 @@ systemctl restart wg-failover.service
 191:	from 10.8.0.3 lookup 211
 32766:	from all lookup main
 32767:	from all lookup default
-
-=== таблицы маршрутизации ===
-table 200: default dev wg0 scope link
-table 201: default dev onedash scope link
-table 210: default dev wg0 scope link
-table 211: default dev onedash scope link
-(в режиме single обе клиентские таблицы указывают на живой выход;
-при полном отказе — unreachable default, blackhole)
-
-=== iptables-save ===
+---
+default dev wg0 scope link 
+default dev onedash scope link 
+default dev wg0 scope link 
+default dev onedash scope link 
+===IPTABLES===
 *mangle
-:PREROUTING ACCEPT
-:INPUT ACCEPT
-:FORWARD ACCEPT
-:OUTPUT ACCEPT
-:POSTROUTING ACCEPT
-:WG-BALANCE-V4 ACCEPT
+:PREROUTING ACCEPT [108865793:117998472859]
+:INPUT ACCEPT [0:0]
+:FORWARD ACCEPT [0:0]
+:OUTPUT ACCEPT [0:0]
+:POSTROUTING ACCEPT [0:0]
+:WG-BALANCE-V4 - [0:0]
 -A PREROUTING -j CONNMARK --restore-mark --nfmask 0xffffffff --ctmask 0xffffffff
 -A PREROUTING -s 10.42.42.0/24 -m conntrack --ctstate NEW -j WG-BALANCE-V4
 -A PREROUTING -i onedash -j MARK --set-xmark 0x0/0xffffffff
@@ -65,20 +56,20 @@ table 211: default dev onedash scope link
 -A WG-BALANCE-V4 -j CONNMARK --save-mark --nfmask 0xffffffff --ctmask 0xffffffff
 COMMIT
 *raw
-:PREROUTING ACCEPT
-:OUTPUT ACCEPT
+:PREROUTING ACCEPT [108865336:117998371656]
+:INPUT ACCEPT [0:0]
 -A PREROUTING -d 10.42.42.42/32 ! -i br-4ece4d441a37 -j DROP
 COMMIT
 *filter
-:INPUT ACCEPT
-:FORWARD DROP
-:OUTPUT ACCEPT
-:DOCKER ACCEPT
-:DOCKER-BRIDGE ACCEPT
-:DOCKER-CT ACCEPT
-:DOCKER-FORWARD ACCEPT
-:DOCKER-INTERNAL ACCEPT
-:DOCKER-USER ACCEPT
+:INPUT ACCEPT [0:0]
+:FORWARD DROP [2176:217965]
+:OUTPUT ACCEPT [171205:29705476]
+:DOCKER - [0:0]
+:DOCKER-BRIDGE - [0:0]
+:DOCKER-CT - [0:0]
+:DOCKER-FORWARD - [0:0]
+:DOCKER-INTERNAL - [0:0]
+:DOCKER-USER - [0:0]
 -A FORWARD -j DOCKER-USER
 -A FORWARD -j DOCKER-FORWARD
 -A DOCKER -d 10.42.42.42/32 ! -i br-4ece4d441a37 -o br-4ece4d441a37 -p tcp -m tcp --dport 51821 -j ACCEPT
@@ -96,11 +87,11 @@ COMMIT
 -A DOCKER-FORWARD -i docker0 -j ACCEPT
 COMMIT
 *nat
-:PREROUTING ACCEPT
-:INPUT ACCEPT
-:OUTPUT ACCEPT
-:POSTROUTING ACCEPT
-:DOCKER ACCEPT
+:PREROUTING ACCEPT [196641:19907980]
+:INPUT ACCEPT [0:0]
+:OUTPUT ACCEPT [8764:631620]
+:POSTROUTING ACCEPT [8810:646004]
+:DOCKER - [0:0]
 -A PREROUTING -m addrtype --dst-type LOCAL -j DOCKER
 -A OUTPUT ! -d 127.0.0.0/8 -m addrtype --dst-type LOCAL -j DOCKER
 -A POSTROUTING -s 172.17.0.0/16 ! -o docker0 -j MASQUERADE
@@ -108,14 +99,3 @@ COMMIT
 -A DOCKER ! -i br-4ece4d441a37 -p udp -m udp --dport 51820 -j DNAT --to-destination 10.42.42.42:51820
 -A DOCKER ! -i br-4ece4d441a37 -p tcp -m tcp --dport 51821 -j DNAT --to-destination 10.42.42.42:51821
 COMMIT
-
-=== IPv6 (ip -6 rule show) ===
-0:	from all lookup local
-89:	from fdcc:ad94:bacf:61a3::1 lookup main
-90:	from all fwmark 0x2 lookup 201
-91:	from all fwmark 0x3 lookup 202
-97:	from all fwmark 0x1 lookup main
-98:	from fdcc:ad94:bacf:61a3::/64 lookup 201
-190:	from fdcc:ad94:bacf:61a4::cafe:2 lookup 210
-191:	from fdcc:ad94:bacf:61a4::cafe:3 lookup 211
-32766:	from all lookup main

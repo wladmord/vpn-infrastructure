@@ -120,12 +120,20 @@ def handshake_age(interface):
 
 
 def check_https_via_interface(interface):
-    result = run([
-        'curl', '-4', '--interface', interface,
-        '--connect-timeout', '3', '--max-time', '8',
-        '-fsS', 'https://api.ipify.org'
-    ], timeout=12)
-    return result.returncode == 0 and bool(result.stdout.strip())
+    # Отдельные TCP-соединения через бюджетные выходы периодически
+    # теряются (короткие всплески потерь 5-15%). Однократная проверка
+    # давала ложные срабатывания и спам уведомлений. Пробуем до 3 раз.
+    for attempt in range(3):
+        result = run([
+            'curl', '-4', '--interface', interface,
+            '--connect-timeout', '3', '--max-time', '8',
+            '-fsS', 'https://api.ipify.org'
+        ], timeout=12)
+        if result.returncode == 0 and result.stdout.strip():
+            return True
+        if attempt < 2:
+            time.sleep(2)
+    return False
 
 
 def profile_state(exit_info):
@@ -273,56 +281,60 @@ def run_cycle():
         # Неисправен, если не прошла собственная проверка ИЛИ балансировщик считает его нездоровым
         own_ok = state['healthy']
         balancer_ok = balancer_health.get(slug, True)
-        healthy = own_ok or balancer_ok
-        unhealthy = not healthy
+        healthy = own_ok and balancer_ok
 
-        status = 'OK' if healthy else 'DOWN'
-        details = fmt_details(state)
-        if not balancer_ok and own_ok:
-            details += ' (помечен нездоровым балансировщиком)'
-        summary_lines.append(f'{state["label"]} [{slug}]: {status} — {details}')
+        balancer_mark = '' if balancer is None else ('' if balancer_ok else ' [балансировщик: неисправен]')
 
-        if unhealthy:
-            count = int(counts.get(slug, 0)) + 1
-            counts[slug] = count
-            new_alerted_down.add(slug)
-            if count >= threshold and slug not in alerted_down:
-                queue_message(
-                    con,
-                    f'VPN: выход «{state["label"]}» [{slug}] недоступен ({count} проверок подряд).\n'
-                    f'Детали: {details}.\nРежим: {mode_label}')
-        else:
-            counts[slug] = 0
+        if healthy:
+            status, details = 'OK', 'работает'
             if slug in alerted_down:
-                queue_message(
-                    con,
-                    f'VPN: выход «{state["label"]}» [{slug}] восстановлен.\n'
-                    f'Режим: {mode_label}')
+                queue_message(con, f'✅ VPN-монитор: выход восстановлен: {state["label"]}')
+            counts.pop(slug, None)
+        else:
+            count = int(counts.get(slug, '0')) + 1
+            counts[slug] = count
+            status = 'ПРОБЛЕМА'
+            details = fmt_details(state) + balancer_mark
+            if count >= threshold:
+                new_alerted_down.add(slug)
+                if slug not in alerted_down:
+                    queue_message(con, f'🚨 VPN-монитор: выход неработоспособен: {state["label"]}. Проверки: {details}')
+                else:
+                    # продолжающаяся проблема — обновляем отметку, повторное уведомление не шлём
+                    new_alerted_down.add(slug)
 
+        summary_lines.append(f'- {state["label"]}: {status} ({details})')
+
+    counts = {key: value for key, value in counts.items() if key in states}
+    set_state(con, 'unhealthy_counts', json.dumps(counts, sort_keys=True))
     set_state(con, 'alerted_down', json.dumps(sorted(new_alerted_down)))
-    set_state(con, 'unhealthy_counts', json.dumps(counts))
 
-    # Отдельное уведомление о смене режима балансировщика
-    prev_mode = get_state(con, 'route_mode')
-    current_mode = balancer_mode or 'unavailable'
-    if prev_mode is not None and prev_mode != current_mode:
-        queue_message(
-            con,
-            f'VPN: смена режима маршрутизации. Было: {prev_mode}, стало: {current_mode}.\n'
-            f'Текущий режим: {mode_label}')
-    set_state(con, 'route_mode', current_mode)
+    # Уведомления об изменении режима маршрутизации
+    previous_mode = get_state(con, 'route_mode')
+    if previous_mode is not None and balancer_mode and balancer_mode != previous_mode:
+        if balancer_mode == 'single':
+            queue_message(con, f'⚠️ VPN-монитор: режим балансировки изменён: аварийный, весь трафик через {" ".join(balancer_route)}')
+        elif balancer_mode == 'balanced':
+            queue_message(con, '✅ VPN-монитор: восстановлена балансировка 50/50, оба выхода в строю')
+        elif balancer_mode == 'none':
+            queue_message(con, '🚨 VPN-монитор: ОБА ВЫХОДА НЕДОСТУПНЫ! Исходящий трафик клиентов заблокирован (blackhole).')
+    if balancer_mode:
+        set_state(con, 'route_mode', balancer_mode)
 
-    # Если файла статуса давно нет — отдельный алерт (раз в сутки)
-    status_missing_alerted = get_state(con, 'status_missing_alerted', '0')
-    if balancer is None and time.time() - float(status_missing_alerted or 0) > 86400:
-        queue_message(
-            con,
-            'VPN: балансировщик не пишет статус '
-            f'({BALANCER_STATUS} отсутствует или битый). Проверь wg-balance!')
-        set_state(con, 'status_missing_alerted', str(time.time()))
+    # Балансировщик молчит — само по себе проблема
+    if balancer is None:
+        prev_missing = get_state(con, 'status_missing_alerted', '0')
+        if prev_missing != '1':
+            queue_message(con, '🚨 VPN-монитор: нет данных балансировщика (/run/wg-balance/status.json). Проверьте сервис wg-balance.')
+            set_state(con, 'status_missing_alerted', '1')
+    else:
+        set_state(con, 'status_missing_alerted', '0')
 
-    queue_message(con, '\n'.join(summary_lines))
     flush_queue(con)
+    con.close()
+
+    for line in summary_lines:
+        log(line)
 
 
 def send_test():
@@ -330,24 +342,22 @@ def send_test():
     token = secrets.get('VK_GROUP_TOKEN', '').strip()
     peer_raw = secrets.get('VK_PEER_ID', '').strip()
     if not token or not peer_raw:
-        log('VK credentials are not configured; test aborted')
-        return 1
+        print('VK credentials are not configured.', file=sys.stderr)
+        return 2
     peer_id = abs(int(peer_raw))
-    text = (f'VK-монитор: тестовое сообщение {time.strftime("%Y-%m-%d %H:%M:%S")}. '
-            'Если видишь это — токен и peer_id настроены верно.')
-    if send_vk(token, peer_id, text):
-        log('test message sent')
+    message = f'✅ VPN-монитор: тестовое сообщение. Время сервера: {time.strftime("%Y-%m-%d %H:%M:%S")}'
+    if send_vk(token, peer_id, message):
+        print('Тестовое сообщение отправлено.')
         return 0
-    log('test message failed')
+    print('Не удалось отправить тестовое сообщение.', file=sys.stderr)
     return 1
 
 
-def main():
-    if '--test' in sys.argv:
-        return send_test()
-    run_cycle()
-    return 0
-
-
 if __name__ == '__main__':
-    sys.exit(main())
+    if len(sys.argv) > 1 and sys.argv[1] == '--test':
+        sys.exit(send_test())
+    try:
+        run_cycle()
+    except Exception as exc:
+        log(f'ERROR: {exc}')
+        sys.exit(1)
