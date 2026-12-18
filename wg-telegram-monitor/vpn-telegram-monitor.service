@@ -1,11 +1,12 @@
 [Unit]
 Description=Telegram monitor for WireGuard exits
-After=network-online.target wg-balance.service
 Wants=network-online.target
+After=network-online.target wg-failover.service
 
 [Service]
 Type=oneshot
 ExecStart=/usr/bin/python3 /usr/local/lib/vpn-telegram-monitor/monitor.py
-
-[Install]
-WantedBy=multi-user.target
+User=root
+Group=root
+TimeoutStartSec=90
+Nice=10

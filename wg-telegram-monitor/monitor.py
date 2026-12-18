@@ -118,12 +118,20 @@ def handshake_age(interface):
 
 
 def check_https_via_interface(interface):
-    result = run([
-        'curl', '-4', '--interface', interface,
-        '--connect-timeout', '3', '--max-time', '8',
-        '-fsS', 'https://api.ipify.org'
-    ], timeout=12)
-    return result.returncode == 0 and bool(result.stdout.strip())
+    # Отдельные TCP-соединения через бюджетные выходы периодически
+    # теряются (короткие всплески потерь 5-15%). Однократная проверка
+    # давала ложные срабатывания и спам уведомлений. Пробуем до 3 раз.
+    for attempt in range(3):
+        result = run([
+            'curl', '-4', '--interface', interface,
+            '--connect-timeout', '3', '--max-time', '8',
+            '-fsS', 'https://api.ipify.org'
+        ], timeout=12)
+        if result.returncode == 0 and result.stdout.strip():
+            return True
+        if attempt < 2:
+            time.sleep(2)
+    return False
 
 
 def profile_state(exit_info):

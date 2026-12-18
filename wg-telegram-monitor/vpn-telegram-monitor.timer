@@ -2,8 +2,11 @@
 Description=Run Telegram WireGuard monitor periodically
 
 [Timer]
-OnBootSec=1min
-OnUnitActiveSec=30s
+OnBootSec=30
+OnUnitActiveSec=30
+AccuracySec=5
+Persistent=true
+Unit=vpn-telegram-monitor.service
 
 [Install]
 WantedBy=timers.target
