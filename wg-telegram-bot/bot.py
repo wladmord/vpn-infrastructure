@@ -84,12 +84,20 @@ ListenPort = __PORT__
 [Peer]
 PublicKey = __MAINPUB__
 PresharedKey = __PSK__
+PostUp = ip route replace __MAINTUNIP__/32 dev %i; iptables -t nat -C POSTROUTING -s 10.8.0.0/24 -o $DEFIF -j MASQUERADE 2>/dev/null || iptables -t nat -A POSTROUTING -s 10.8.0.0/24 -o $DEFIF -j MASQUERADE; if ip -6 route show default >/dev/null 2>&1; then ip -6 route replace __MAINTUNV6__/128 dev %i; ip6tables -t nat -C POSTROUTING -s fdcc:ad94:bacf:61a4::/64 -o $DEFIF -j MASQUERADE 2>/dev/null || ip6tables -t nat -A POSTROUTING -s fdcc:ad94:bacf:61a4::/64 -o $DEFIF -j MASQUERADE; fi
+PostDown = ip route del __MAINTUNIP__/32 dev %i 2>/dev/null; iptables -t nat -D POSTROUTING -s 10.8.0.0/24 -o $DEFIF -j MASQUERADE 2>/dev/null; ip -6 route del __MAINTUNV6__/128 dev %i 2>/dev/null; ip6tables -t nat -D POSTROUTING -s fdcc:ad94:bacf:61a4::/64 -o $DEFIF -j MASQUERADE 2>/dev/null; true
 AllowedIPs = __MAINTUNIP__/32$V6ALLOW
 PersistentKeepalive = 25
 EOF
 chmod 600 /etc/wireguard/__SLUG__.conf
 sysctl -w net.ipv4.ip_forward=1 >/dev/null 2>&1 || { echo "WGINSTALL_ERR не удалось включить ip_forward"; exit 14; }
 printf 'net.ipv4.ip_forward=1\n%s\n' "$V6FWD" > /etc/sysctl.d/99-wg-balance.conf
+# conntrack: без этого лимита переполнение таблицы даёт волновые потери
+# пакетов (DNS/проверки падают вразнобой). modules-load — чтобы модуль
+# загрузился ДО применения sysctl при загрузке, иначе значение теряется.
+printf 'net.netfilter.nf_conntrack_max = 262144\n' > /etc/sysctl.d/99-conntrack.conf
+echo nf_conntrack > /etc/modules-load.d/nf_conntrack.conf
+sysctl -w net.netfilter.nf_conntrack_max=262144 >/dev/null 2>&1 || true
 if [ "$HAS_V6" = "1" ]; then
   sysctl -w net.ipv6.conf.all.forwarding=1 >/dev/null 2>&1 || true
 fi
@@ -425,6 +433,7 @@ class Bot:
             'keyboard': [
                 [{'text': '📋 Клиенты'}, {'text': '➕ Новый клиент'}],
                 [{'text': '🌐 Статус выходов'}, {'text': '🚇 Туннели'}],
+                [{'text': '📊 Трафик'}],
                 [{'text': '📤 Загрузить туннель'}, {'text': '🛠 Новый сервер'}],
                 [{'text': '🔄 Перезагрузка'}, {'text': '♻️ Восстановление'}],
             ],
@@ -1444,12 +1453,52 @@ class Bot:
             'вернётся примерно через минуту. Проверь «🌐 Статус выходов».',
             reply_markup=self.main_menu())
 
+    # ---- трафик
+    def show_traffic(self):
+        sys.path.insert(0, '/usr/local/lib/vpn-traffic')
+        import traffic
+        self.tg.send_message(
+            self.chat_id, traffic.render_summary(),
+            reply_markup={'inline_keyboard': [
+                [{'text': '👥 По клиентам', 'callback_data': 'traf:clients'},
+                 {'text': '🖥 По серверам', 'callback_data': 'traf:exits'}],
+                [{'text': '⬅️ Меню', 'callback_data': 'menu:root'}],
+            ]})
+
+    def show_traffic_clients(self):
+        sys.path.insert(0, '/usr/local/lib/vpn-traffic')
+        import traffic
+        self.tg.send_message(
+            self.chat_id, traffic.render_clients(),
+            reply_markup={'inline_keyboard': [
+                [{'text': '🖥 По серверам', 'callback_data': 'traf:exits'}],
+                [{'text': '📊 Общий', 'callback_data': 'menu:traffic'},
+                 {'text': '⬅️ Меню', 'callback_data': 'menu:root'}],
+            ]})
+
+    def show_traffic_exits(self):
+        sys.path.insert(0, '/usr/local/lib/vpn-traffic')
+        import traffic
+        self.tg.send_message(
+            self.chat_id, traffic.render_exits(),
+            reply_markup={'inline_keyboard': [
+                [{'text': '👥 По клиентам', 'callback_data': 'traf:clients'}],
+                [{'text': '📊 Общий', 'callback_data': 'menu:traffic'},
+                 {'text': '⬅️ Меню', 'callback_data': 'menu:root'}],
+            ]})
+
     def handle_callback(self, callback):
         callback_id = callback['id']
         data = callback.get('data', '')
         log(f'callback: {data}')
         if data == 'menu:root':
             self.handle_start()
+        elif data == 'menu:traffic':
+            self.show_traffic()
+        elif data == 'traf:clients':
+            self.show_traffic_clients()
+        elif data == 'traf:exits':
+            self.show_traffic_exits()
         elif data == 'menu:clients':
             self.show_clients()
         elif data == 'menu:status':
@@ -1537,6 +1586,7 @@ class Bot:
             '📋 Клиенты': self.show_clients,
             '🌐 Статус выходов': self.show_status,
             '🚇 Туннели': self.show_tunnels,
+            '📊 Трафик': self.show_traffic,
             '📤 Загрузить туннель': self.start_tunnel_upload,
             '🛠 Новый сервер': self.start_newserver,
             '🔄 Перезагрузка': self.show_reboot_menu,
