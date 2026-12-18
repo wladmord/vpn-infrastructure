@@ -35,7 +35,7 @@ case "$DOMAIN" in
     TARGET_KIND=local
     TARGET_HOST=localhost
     TARGET_LABEL="главный сервер"
-    PATHS="/etc/wireguard /etc/wg-balance /etc/vpn-vk-bot /etc/vpn-vk-monitor /etc/vpn-telegram-bot /etc/vpn-telegram-monitor /var/lib/vpn-vk-monitor /var/lib/vpn-telegram-monitor /etc/systemd/system /etc/letsencrypt"
+    PATHS="/etc/wireguard /etc/wg-balance /etc/wg-panel /etc/vpn-vk-bot /etc/vpn-vk-monitor /etc/vpn-telegram-bot /etc/vpn-telegram-monitor /var/lib/vpn-vk-monitor /var/lib/vpn-telegram-monitor /etc/systemd/system /etc/letsencrypt /etc/docker /etc/vpn-restore /etc/duckdns /etc/vpn-traffic /etc/cron.d /etc/sysctl.d /usr/local/lib/wg-balance /usr/local/lib/vpn-traffic /usr/local/lib/vpn-telegram-bot /usr/local/lib/vpn-vk-bot /usr/local/sbin"
     ;;
   test1.duckdns.org)
     TARGET_KIND=remote
@@ -92,7 +92,7 @@ if [ "$TARGET_KIND" = local ]; then
   done
 else
   SSHPASS="$TARGET_PASS" sshpass -e ssh $SSH_TARGET_OPTS root@$TARGET_HOST \
-    "mkdir -p $SAFE; for p in $PATHS; do [ -e \$p ] && cp -a \$p \$SAFE\$(dirname \$p)/ 2>/dev/null; done"
+    "mkdir -p $SAFE; for p in $PATHS; do [ -e \$p ] && cp -a \$p \$SAFE\$(dirname $p)/ 2>/dev/null; done"
 fi
 
 # --- применение
