@@ -1,0 +1,23 @@
+{
+	email you@example.com
+	admin off
+	servers {
+		protocols h1 h2
+		timeouts {
+			read_header 10s
+			read_body 60s
+		}
+	}
+}
+
+https://test0.duckdns.org {
+	reverse_proxy 127.0.0.1:8080 {
+		transport http {
+			read_timeout 40s
+			write_timeout 40s
+		}
+		header_up X-Forwarded-For {remote_host}
+		header_up X-Forwarded-Proto {scheme}
+		header_up X-Forwarded-Host {host}
+	}
+}

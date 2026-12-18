@@ -1,0 +1,6 @@
+hostname=test0.duckdns.org
+email=you@example.com
+carrier=https
+workers=1
+http_port=80
+https_port=443
