@@ -163,7 +163,7 @@ def grid_kb(pairs, per_row=4, footer=None):
         ])
     if footer:
         buttons.append([{'action': {'type': 'text', 'label': footer[0],
-                                    'payload': json.dumps({'cmd': footer[1])}}}])
+                                    'payload': json.dumps({'cmd': footer[1]})}}])
     return {'one_time': False, 'buttons': buttons}
 
 
@@ -566,7 +566,7 @@ class Bot:
             data.get('route_mode'), data.get('route_mode'))
         lines = [f'Режим: {mode}']
         for exit_info in data.get('exits', []):
-            mark = EMOJI_ON if exit_info.get('enabled') is not False and exit_info.get('healthy') else EMOJI_OFF
+            mark = EMOJI_ON if exit_info.get('healthy') else EMOJI_OFF
             lines.append(f"{mark} {exit_info['label']} — {exit_info['host']}")
         self.send('\n'.join(lines), self.main_menu())
 
@@ -975,7 +975,7 @@ def self_test():
     keyboard = Bot.main_menu()
     assert keyboard['one_time'] is False
     labels = [b['action']['label'] for row in keyboard['buttons'] for b in row]
-    assert len(labels) == 8, labels
+    assert len(labels) == 7, labels
     payload = json.loads(keyboard['buttons'][0][0]['action']['payload'])
     assert payload['cmd'] == 'clients'
     pad = numpad()
