@@ -163,7 +163,7 @@ def grid_kb(pairs, per_row=4, footer=None):
         ])
     if footer:
         buttons.append([{'action': {'type': 'text', 'label': footer[0],
-                                    'payload': json.dumps({'cmd': footer[1]})}}])
+                                    'payload': json.dumps({'cmd': footer[1])}}])
     return {'one_time': False, 'buttons': buttons}
 
 
@@ -192,8 +192,7 @@ class Bot:
     def main_menu():
         return grid_kb([('📋 Клиенты', 'clients'), ('🌐 Статус выходов', 'status'),
                         ('🚇 Туннели', 'tunnels'), ('📊 Трафик', 'traffic'),
-                        ('📤 Загрузить туннель', 'upload'),
-                        ('🛠 Новый сервер', 'newserver'), ('🖥 Сервера', 'servers'),
+                        ('📤 Загрузить туннель', 'upload'), ('🖥 Сервера', 'servers'),
                         ('🔄 Перезагрузка', 'reboot'),
                         ('♻️ Восстановление', 'restore')],
                        2)
@@ -605,6 +604,11 @@ class Bot:
     def delete_server(self, slug):
         ok, error = core.delete_server(slug)
         if not ok:
+            if 'не найден в конфигурации' in error and any(
+                    e.get('slug') == slug for e in core.list_servers()):
+                self.send(f'🗑 Сервер «{slug}» уже удалён — балансировщик сейчас '
+                          'применяет изменение. Список обновится через ~20 секунд.')
+                return
             self.send(f'❌ {error}.')
             return
         self.send(f'🗑 Сервер «{slug}» удалён из балансировки. Балансировщик '
@@ -892,8 +896,6 @@ class Bot:
             self.show_traffic_exits()
         elif cmd == 'upload':
             self.start_upload()
-        elif cmd == 'newserver':
-            self.start_newserver()
         elif cmd == 'servers':
             self.show_servers()
         elif cmd == 'srvadd':
@@ -1041,7 +1043,7 @@ def self_test():
     keyboard = Bot.main_menu()
     assert keyboard['one_time'] is False
     labels = [b['action']['label'] for row in keyboard['buttons'] for b in row]
-    assert len(labels) == 9, labels
+    assert len(labels) == 8, labels
     payload = json.loads(keyboard['buttons'][0][0]['action']['payload'])
     assert payload['cmd'] == 'clients'
     pad = numpad()
