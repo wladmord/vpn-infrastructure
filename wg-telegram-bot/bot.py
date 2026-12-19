@@ -14,6 +14,7 @@ import json
 import os
 import re
 import secrets as pysecrets
+import shutil
 import signal
 import subprocess
 import sys
@@ -22,6 +23,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import configparser
 from pathlib import Path
 
 SECRETS = Path('/etc/vpn-telegram-bot/secrets.env')
@@ -435,6 +437,7 @@ class Bot:
                 [{'text': '🌐 Статус выходов'}, {'text': '🚇 Туннели'}],
                 [{'text': '📊 Трафик'}],
                 [{'text': '📤 Загрузить туннель'}, {'text': '🛠 Новый сервер'}],
+                [{'text': '🖥 Сервера'}],
                 [{'text': '🔄 Перезагрузка'}, {'text': '♻️ Восстановление'}],
             ],
             'resize_keyboard': True,
@@ -845,6 +848,83 @@ class Bot:
         if EXITS_D.is_dir():
             slugs.update(conf.stem for conf in EXITS_D.glob('*.conf'))
         return slugs
+
+    @staticmethod
+    def list_servers():
+        'Список серверов-выходов из статуса балансировщика: slug, label, host, healthy.'
+        try:
+            data = json.loads(BALANCE_STATUS.read_text(encoding='utf-8'))
+        except Exception:
+            return []
+        return [
+            {
+                'slug': entry.get('slug', ''),
+                'label': entry.get('label', ''),
+                'host': entry.get('host', ''),
+                'healthy': bool(entry.get('healthy')),
+            }
+            for entry in data.get('exits', [])
+        ]
+
+    @classmethod
+    def remove_exit(cls, slug):
+        """Убирает сервер-выход из балансировки: секция [exit:slug] вырезается из
+        exits.ini (либо удаляется exits.d/<slug>.conf для динамических выходов),
+        конфиг туннеля бэкапится в /root/deleted-<slug>-<дата>.conf. Балансировщик
+        замечает изменение за ~10-20 с и сам гасит интерфейс; клиенты переходят
+        на оставшиеся выходы. Сам VPS при этом не трогаем. (ok, error)."""
+        if not re.fullmatch(r'[a-z0-9][a-z0-9_-]{0,14}', slug or ''):
+            return False, f'некорректное имя сервера: {slug!r}'
+        slugs = cls.existing_exit_slugs()
+        if slug not in slugs:
+            return False, f'сервер «{slug}» не найден в конфигурации'
+        if len(slugs) <= 1:
+            return False, 'это последний сервер — после удаления VPN полностью встанет'
+        config_path = None
+        try:
+            dynamic = EXITS_D / f'{slug}.conf'
+            if dynamic.exists():
+                config_path = dynamic
+                dynamic.unlink()
+            else:
+                parser = configparser.ConfigParser(interpolation=None)
+                parser.read(EXITS_INI, encoding='utf-8')
+                section = f'exit:{slug}'
+                if not parser.has_section(section):
+                    return False, f'секция [{section}] не найдена в exits.ini'
+                config = parser.get(section, 'config', fallback='').strip()
+                if config:
+                    config_path = Path(config)
+                parser.remove_section(section)
+                tmp = EXITS_INI.with_suffix('.tmp')
+                with tmp.open('w', encoding='utf-8') as handle:
+                    parser.write(handle)
+                os.replace(tmp, EXITS_INI)
+        except OSError as exc:
+            return False, f'не удалось обновить конфигурацию балансировщика: {exc}'
+        if config_path is not None and Path(config_path).exists():
+            stamp = time.strftime('%Y%m%d-%H%M%S')
+            backup = Path(f'/root/deleted-{slug}-{stamp}.conf')
+            try:
+                shutil.copy2(str(config_path), str(backup))
+                Path(config_path).unlink()
+            except OSError as exc:
+                return False, (f'балансировщик обновлён, но не удалось убрать '
+                               f'{config_path}: {exc}')
+        # снимаем закрепления клиентов на удалённый выход
+        try:
+            parser = configparser.ConfigParser(interpolation=None)
+            parser.optionxform = str
+            if PINS_FILE.exists():
+                parser.read(PINS_FILE, encoding='utf-8')
+                if parser.has_section('pins'):
+                    pins = {ip: s for ip, s in parser.items('pins')
+                            if s.strip() != slug}
+                    cls.write_pins(pins)
+        except OSError as exc:
+            log(f'pins cleanup after server delete failed: {exc}')
+        log(f'server deleted: {slug}')
+        return True, None
 
     @staticmethod
     def validate_conf(data):
@@ -1269,6 +1349,82 @@ class Bot:
         self.tg.send_message(self.chat_id, 'Клиенты (нажми для действий):\n' + '\n'.join(lines),
                              reply_markup=self.clients_keyboard(clients))
 
+    # ---- сервера (выходы): просмотр, удаление, добавление
+    def show_servers(self):
+        servers = self.list_servers()
+        if not servers:
+            self.tg.send_message(
+                self.chat_id,
+                '❌ Нет данных балансировщика — список серверов недоступен.',
+                reply_markup=self.main_menu())
+            return
+        lines = ['🖥 Сервера — выбери сервер:']
+        rows = []
+        for index, server in enumerate(servers, 1):
+            mark = EMOJI_ON if server['healthy'] else EMOJI_OFF
+            host = server['host'] or server['slug']
+            lines.append(f"{index}. {mark} {server['label']} — {host}")
+            rows.append([{
+                'text': f"{index}. {mark} {server['label']}"[:30],
+                'callback_data': f"server:{server['slug']}",
+            }])
+        rows.append([{'text': '➕ Новый сервер', 'callback_data': 'servers:add'}])
+        rows.append([{'text': '⬅️ В меню', 'callback_data': 'menu:root'}])
+        self.tg.send_message(self.chat_id, '\n'.join(lines),
+                             reply_markup={'inline_keyboard': rows})
+
+    def show_server(self, slug):
+        servers = self.list_servers()
+        server = next((s for s in servers if s['slug'] == slug), None)
+        if server is None:
+            self.tg.send_message(
+                self.chat_id, 'Сервер не найден (возможно, уже удалён).',
+                reply_markup={'inline_keyboard': [
+                    [{'text': '⬅️ К серверам', 'callback_data': 'menu:servers'}],
+                    [{'text': '⬅️ В меню', 'callback_data': 'menu:root'}],
+                ]})
+            return
+        mark = EMOJI_ON if server['healthy'] else EMOJI_OFF
+        self.tg.send_message(
+            self.chat_id,
+            f"🖥 *{server['label']}*\nТуннель: `{server['slug']}`\n"
+            f"Endpoint: `{server['host'] or '—'}`\n"
+            f"Статус: {mark} {'работает' if server['healthy'] else 'не отвечает'}",
+            reply_markup={'inline_keyboard': [
+                [{'text': '🗑 Удалить сервер', 'callback_data': f'srvdelask:{slug}'}],
+                [{'text': '➕ Новый сервер', 'callback_data': 'servers:add'}],
+                [{'text': '⬅️ К серверам', 'callback_data': 'menu:servers'}],
+            ]})
+
+    def ask_delete_server(self, slug):
+        servers = self.list_servers()
+        server = next((s for s in servers if s['slug'] == slug), None)
+        label = server['label'] if server else slug
+        self.tg.send_message(
+            self.chat_id,
+            f'Точно удалить сервер «{label}»?\n\n'
+            'Конфиг туннеля будет сохранён в /root/ (deleted-<slug>-<дата>.conf), '
+            'сервер пропадёт из балансировки за ~20 секунд, клиенты перейдут на '
+            'оставшиеся выходы. Сам VPS при этом не удаляется.',
+            reply_markup={'inline_keyboard': [
+                [{'text': '⚠️ Да, удалить', 'callback_data': f'srvdel:{slug}'}],
+                [{'text': 'Отмена', 'callback_data': f'server:{slug}'}],
+            ]})
+
+    def delete_server(self, slug):
+        ok, error = self.remove_exit(slug)
+        if not ok:
+            self.tg.send_message(self.chat_id, f'❌ {error}.')
+            return
+        self.tg.send_message(
+            self.chat_id,
+            f'🗑 Сервер «{slug}» удалён из балансировки. Балансировщик применит '
+            'изменение за ~20 секунд, интерфейс будет погашен.',
+            reply_markup={'inline_keyboard': [
+                [{'text': '🖥 К серверам', 'callback_data': 'menu:servers'}],
+                [{'text': '⬅️ В меню', 'callback_data': 'menu:root'}],
+            ]})
+
     def show_status(self):
         status_file = Path('/run/wg-balance/status.json')
         try:
@@ -1473,7 +1629,7 @@ class Bot:
             reply_markup={'inline_keyboard': [
                 [{'text': '🖥 По серверам', 'callback_data': 'traf:exits'}],
                 [{'text': '📊 Общий', 'callback_data': 'menu:traffic'},
-                 {'text': '⬅️ Меню', 'callback_data': 'menu:root'}],
+                 {'text': '⬅️ В меню', 'callback_data': 'menu:root'}],
             ]})
 
     def show_traffic_exits(self):
@@ -1484,7 +1640,7 @@ class Bot:
             reply_markup={'inline_keyboard': [
                 [{'text': '👥 По клиентам', 'callback_data': 'traf:clients'}],
                 [{'text': '📊 Общий', 'callback_data': 'menu:traffic'},
-                 {'text': '⬅️ Меню', 'callback_data': 'menu:root'}],
+                 {'text': '⬅️ В меню', 'callback_data': 'menu:root'}],
             ]})
 
     def handle_callback(self, callback):
@@ -1511,6 +1667,16 @@ class Bot:
             self.start_tunnel_upload()
         elif data == 'menu:newserver':
             self.start_newserver()
+        elif data == 'menu:servers':
+            self.show_servers()
+        elif data == 'servers:add':
+            self.start_newserver()
+        elif data.startswith('server:'):
+            self.show_server(data.split(':', 1)[1])
+        elif data.startswith('srvdelask:'):
+            self.ask_delete_server(data.split(':', 1)[1])
+        elif data.startswith('srvdel:'):
+            self.delete_server(data.split(':', 1)[1])
         elif data == 'menu:reboot':
             self.show_reboot_menu()
         elif data == 'menu:restore':
@@ -1589,6 +1755,7 @@ class Bot:
             '📊 Трафик': self.show_traffic,
             '📤 Загрузить туннель': self.start_tunnel_upload,
             '🛠 Новый сервер': self.start_newserver,
+            '🖥 Сервера': self.show_servers,
             '🔄 Перезагрузка': self.show_reboot_menu,
             '♻️ Восстановление': self.show_restore_menu,
         }
