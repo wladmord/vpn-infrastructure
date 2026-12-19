@@ -193,7 +193,8 @@ class Bot:
         return grid_kb([('📋 Клиенты', 'clients'), ('🌐 Статус выходов', 'status'),
                         ('🚇 Туннели', 'tunnels'), ('📊 Трафик', 'traffic'),
                         ('📤 Загрузить туннель', 'upload'),
-                        ('🛠 Новый сервер', 'newserver'), ('🔄 Перезагрузка', 'reboot'),
+                        ('🛠 Новый сервер', 'newserver'), ('🖥 Сервера', 'servers'),
+                        ('🔄 Перезагрузка', 'reboot'),
                         ('♻️ Восстановление', 'restore')],
                        2)
 
@@ -555,6 +556,61 @@ class Bot:
                   f'Проверь статус кнопкой «🌐 Статус выходов» через ~25 секунд.',
                   self.main_menu())
 
+    # ---- сервера (выходы): просмотр, удаление, добавление
+    def show_servers(self):
+        servers = core.list_servers()
+        if not servers:
+            self.send('❌ Нет данных балансировщика — список серверов недоступен.',
+                      self.main_menu())
+            return
+        lines = ['🖥 Сервера — выбери сервер:']
+        pairs = []
+        for index, server in enumerate(servers, 1):
+            mark = EMOJI_ON if server['healthy'] else EMOJI_OFF
+            host = server['host'] or server['slug']
+            lines.append(f"{index}. {mark} {server['label']} — {host}")
+            pairs.append((f"{index}.{mark}{server['label']}"[:12],
+                          f"server:{server['slug']}"))
+        pairs.append(('➕ Новый сервер', 'srvadd'))
+        self.send('\n'.join(lines), grid_kb(pairs, 2, footer=('⬅️ Меню', 'menu')))
+
+    def show_server(self, slug):
+        servers = core.list_servers()
+        server = next((s for s in servers if s['slug'] == slug), None)
+        if server is None:
+            self.send('Сервер не найден (возможно, уже удалён).',
+                      kb(('🖥 К серверам', 'servers'), ('⬅️ Меню', 'menu')))
+            return
+        mark = EMOJI_ON if server['healthy'] else EMOJI_OFF
+        self.send(
+            f"🖥 {server['label']}\nТуннель: {server['slug']}\n"
+            f"Endpoint: {server['host'] or '—'}\n"
+            f"Статус: {mark} {'работает' if server['healthy'] else 'не отвечает'}",
+            kb(('🗑 Удалить сервер', f'srvdelask:{slug}'),
+               ('➕ Новый сервер', 'srvadd'),
+               ('⬅️ К серверам', 'servers')))
+
+    def ask_delete_server(self, slug):
+        servers = core.list_servers()
+        server = next((s for s in servers if s['slug'] == slug), None)
+        label = server['label'] if server else slug
+        self.send(
+            f'Точно удалить сервер «{label}»?\n\n'
+            'Конфиг туннеля будет сохранён в /root/ (deleted-<slug>-<дата>.conf), '
+            'сервер пропадёт из балансировки за ~20 секунд, клиенты перейдут на '
+            'оставшиеся выходы. Сам VPS при этом не удаляется.',
+            kb(('⚠️ Да, удалить', f'srvdel:{slug}'),
+               ('Отмена', f'server:{slug}')))
+
+    def delete_server(self, slug):
+        ok, error = core.delete_server(slug)
+        if not ok:
+            self.send(f'❌ {error}.')
+            return
+        self.send(f'🗑 Сервер «{slug}» удалён из балансировки. Балансировщик '
+                  'применит изменение за ~20 секунд, интерфейс будет погашен.',
+                  kb(('🖥 К серверам', 'servers'), ('⬅️ Меню', 'menu')))
+
     # ---- статус
     def show_status(self):
         data = core.read_status()
@@ -838,6 +894,16 @@ class Bot:
             self.start_upload()
         elif cmd == 'newserver':
             self.start_newserver()
+        elif cmd == 'servers':
+            self.show_servers()
+        elif cmd == 'srvadd':
+            self.start_newserver()
+        elif cmd.startswith('server:'):
+            self.show_server(cmd.split(':', 1)[1])
+        elif cmd.startswith('srvdelask:'):
+            self.ask_delete_server(cmd.split(':', 1)[1])
+        elif cmd.startswith('srvdel:'):
+            self.delete_server(cmd.split(':', 1)[1])
         elif cmd == 'reboot':
             self.show_reboot_menu()
         elif cmd == 'restore':
@@ -975,7 +1041,7 @@ def self_test():
     keyboard = Bot.main_menu()
     assert keyboard['one_time'] is False
     labels = [b['action']['label'] for row in keyboard['buttons'] for b in row]
-    assert len(labels) == 7, labels
+    assert len(labels) == 9, labels
     payload = json.loads(keyboard['buttons'][0][0]['action']['payload'])
     assert payload['cmd'] == 'clients'
     pad = numpad()
