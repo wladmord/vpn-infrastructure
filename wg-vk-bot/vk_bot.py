@@ -297,7 +297,7 @@ class Bot:
             status.get('route_mode'), status.get('route_mode'))
         lines = [f'🚇 Туннели — режим: {mode}', '']
         for exit_info in exits:
-            icon = EMOJI_ON if exit_info['healthy'] else EMOJI_OFF
+            icon = EMOJI_ON if exit_info['healthy'] else '🔴'
             lines.append(f"{icon} {exit_info['label']} ({exit_info['slug']}) — "
                          f"{exit_info['reason']}")
         lines.append('')
@@ -439,8 +439,9 @@ class Bot:
         self.awaiting_conf = False
         self.send(
             '🛠 Установка WireGuard на новый сервер.\n\n'
-            'Шаг 1/3: пришли IP-адрес или доменное имя сервера '
-            '(порт фиксирован — 51820/udp, должен быть открыт).\n'
+            'Шаг 1/3: пришли IP-адрес или доменное имя сервера. '
+            'Порт UDP подбирается случайно (20000–60999) — диапазон '
+            'должен быть доступен снаружи.\n'
             '«отмена» — прервать.',
             self.main_menu())
 
@@ -482,12 +483,13 @@ class Bot:
         try:
             slug = core.derive_slug(host)
             main_octet, remote_octet = core.pick_octets(core.used_octets(self.wg))
+            port = core.pick_tunnel_port()
             priv, pub, psk = core.gen_keys()
         except Exception as exc:
             core.log(f'provision prepare failed: {exc}')
             self.send(f'❌ Не удалось подготовить параметры: {exc}')
             return
-        script = core.render_remote_script(slug, remote_octet, main_octet, pub, psk)
+        script = core.render_remote_script(slug, remote_octet, main_octet, port, pub, psk)
         try:
             status, output = core.ssh_install(host, login, password, script)
         except Exception as exc:
@@ -510,9 +512,9 @@ class Bot:
             self.send(f'❌ Установка на {host} не удалась: {reason}')
             return
         core.log(f'provisioned {host}: slug={slug} main=10.8.0.{main_octet} '
-                 f'remote=10.8.0.{remote_octet} has_v6={has_v6}')
+                 f'remote=10.8.0.{remote_octet} port={port} has_v6={has_v6}')
         v6_on = has_v6 == '1'
-        conf = core.render_main_conf(slug, main_octet, host, priv, remote_pub,
+        conf = core.render_main_conf(slug, main_octet, host, port, priv, remote_pub,
                                      psk, has_v6=v6_on)
         self.provision = {'slug': slug, 'host': host, 'conf': conf}
         v6_note = '' if v6_on else ('\n⚠️ На сервере нет IPv6 — туннель будет '
@@ -699,27 +701,17 @@ class Bot:
     RESTORE_REPORT = Path('/run/vpn-restore-last-report.txt')
 
     def restore_domains(self):
-        """Домен каждого сервера: главный + выходы из статуса балансировщика."""
-        domains = {'main': self.RESTORE_MAIN_DOMAIN}
-        status = core.read_status()
-        for exit_info in (status or {}).get('exits', []):
-            if exit_info.get('host'):
-                domains[exit_info['slug']] = exit_info['host']
-        return domains
+        """Бэкапится только главный сервер (выходы настраиваются заново)."""
+        return {'main': self.RESTORE_MAIN_DOMAIN}
 
     def show_restore_menu(self):
-        domains = self.restore_domains()
         pairs = [('🖥 Главный сервер', 'restoreask:main')]
-        status = core.read_status()
-        if status:
-            for exit_info in status.get('exits', []):
-                pairs.append((f"🖥 {exit_info['label']}"[:32],
-                              f"restoreask:{exit_info['slug']}"))
         pairs.append(('⬅️ Меню', 'menu'))
-        self.send('♻️ Восстановление сервера из бэкапа — выбери, какой:\n\n'
-                  'Будет восстановлен последний ночной снапшот. Текущее '
-                  'состояние цели перед перезаписью сохраняется в '
-                  '/root/restore-backup-<время> на самой цели.',
+        self.send('♻️ Восстановление сервера из бэкапа.\n\n'
+                  'Бэкапится только главный сервер (клиенты, панель, боты, '
+                  'балансировщик). Будет восстановлен последний ночной '
+                  'снапшот. Текущее состояние перед перезаписью сохраняется '
+                  'в /root/restore-backup-<время> на самой цели.',
                   grid_kb(pairs, 2))
 
     def ask_restore(self, slug):
@@ -810,8 +802,8 @@ class Bot:
                               caption=f'Конфиг клиента {client["name"]}')
 
     def send_qr(self, client_id):
-        client = next((c for c in (self.wg.list_clients() or [])
-                       if c['id'] == client_id), None)
+            client = next((c for c in (self.wg.list_clients() or [])
+                           if c['id'] == client_id), None)
         if client is None:
             self.send('Клиент не найден.')
             return
