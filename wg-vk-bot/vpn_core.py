@@ -3,7 +3,7 @@
 
 Содержит: wg-easy API, загрузку/проверку wg-quick конфигов, подбор адресов
 и SSH-провижининг новых серверов-выходов, закрепления клиентов, выборку
-трафика по туннелям, генерацию QR. Используется vk_bot.py (и позже —
+трафика по туннелям, генерацию QR. Используется vk_bot.py (и позже—
 Telegram-ботом).
 
 QR использует вендоризованные чисто-Python пакеты из каталога vendor/
@@ -14,6 +14,7 @@ import http.client
 import http.cookiejar
 import json
 import os
+import random
 import re
 import secrets as pysecrets
 import shutil
@@ -43,7 +44,9 @@ ACCOUNT_CHAINS = (
 )
 MAP_BASE = 128  # клиент 10.8.0.X виден на хосте как 10.42.42.(128+X), X=2..127
 
-TUNNEL_PORT = 51820
+# Порт туннеля на выходе: случайный из диапазона (не должен совпадать
+# с портами других туннелей — см. used_tunnel_ports/pick_tunnel_port).
+TUNNEL_PORT_RANGE = (20000, 60999)
 V6_PREFIX = 'fdcc:ad94:bacf:61a4::cafe:'
 
 # Установочный скрипт для нового сервера-выхода (Debian/Ubuntu).
@@ -112,9 +115,9 @@ if [ "$HAS_V6" = "1" ]; then
   ip6tables -t nat -C POSTROUTING -s fdcc:ad94:bacf:61a4::/64 -o "$DEFIF" -j MASQUERADE 2>/dev/null || \
     ip6tables -t nat -A POSTROUTING -s fdcc:ad94:bacf:61a4::/64 -o "$DEFIF" -j MASQUERADE || true
 fi
-systemctl enable --now wg-quick@__SLUG__ >/dev/null 2>&1 || { echo "WGINSTALL_ERR не удалось запустить wg-quick@__SLUG__"; exit 15; }
+systemctl enable --now wg-quick@__SLUG__ >/dev/null 2>&1 || { echo "WGINSTALL_ERR не удалось запустить wg-quick@__SLUG__: $(journalctl -u wg-quick@__SLUG__ -n 3 --no-pager 2>/dev/null | grep -v '^--' | tail -1)"; exit 15; }
 sleep 1
-ip link show dev __SLUG__ >/dev/null 2>&1 || { echo "WGINSTALL_ERR интерфейс __SLUG__ не поднялся"; exit 16; }
+ip link show dev __SLUG__ >/dev/null 2>&1 || { echo "WGINSTALL_ERR интерфейс __SLUG__ не поднялся: $(journalctl -u wg-quick@__SLUG__ -n 3 --no-pager 2>/dev/null | grep -v '^--' | tail -1)"; exit 16; }
 echo "WGINSTALL_OK $REM_PUB $DEFIF $HAS_V6"
 '''
 
@@ -557,14 +560,55 @@ def used_octets(wg):
 
 
 def pick_octets(used):
-    'Пара (main, remote) свободных октетов для нового туннеля.'
-    main = next(octet for octet in range(2, 250) if octet not in used)
-    remote = next(octet for octet in range(main + 1, 250)
-                  if octet not in used and octet != main)
+    'Пара (main, remote) случайных свободных октетов для нового туннеля.'
+    free = [octet for octet in range(2, 250) if octet not in used]
+    if len(free) < 2:
+        raise RuntimeError('no free tunnel octets')
+    main = random.choice(free)
+    free.remove(main)
+    remote = random.choice(free)
     return main, remote
 
 
-def render_main_conf(slug, main_octet, host, priv, remote_pub, psk,
+def used_tunnel_ports():
+    'Порты ListenPort/Endpoint, уже занятые существующими туннелями.'
+    ports = set()
+    for conf in EXITS_D.glob('*.conf'):
+        try:
+            for line in conf.read_text(encoding='utf-8').splitlines():
+                key, _, value = line.partition('=')
+                key = key.strip().lower()
+                value = value.strip()
+                if key == 'listenport' and value.isdigit():
+                    ports.add(int(value))
+                elif key == 'endpoint' and ':' in value:
+                    port = value.rsplit(':', 1)[1].strip()
+                    if port.isdigit():
+                        ports.add(int(port))
+        except OSError:
+            continue
+    try:
+        for line in EXITS_INI.read_text(encoding='utf-8').splitlines():
+            if line.strip().lower().startswith('port') and '=' in line:
+                port = line.split('=', 1)[1].strip()
+                if port.isdigit():
+                    ports.add(int(port))
+    except OSError:
+        pass
+    return ports
+
+
+def pick_tunnel_port():
+    'Случайный UDP-порт туннеля, не занятый другими туннелями.'
+    used = used_tunnel_ports()
+    for _ in range(100):
+        port = random.randint(*TUNNEL_PORT_RANGE)
+        if port not in used:
+            return port
+    raise RuntimeError('no free tunnel port')
+
+
+def render_main_conf(slug, main_octet, host, port, priv, remote_pub, psk,
                      has_v6=True):
     'Конфиг главной стороны туннеля (кладётся в exits.d).'
     marker = '' if has_v6 else '# ipv6 = off\n'
@@ -584,16 +628,16 @@ def render_main_conf(slug, main_octet, host, priv, remote_pub, psk,
         f'PresharedKey = {psk}\n'
         f'AllowedIPs = 0.0.0.0/0{v6_allow}\n'
         f'PersistentKeepalive = 0\n'
-        f'Endpoint = {host}:{TUNNEL_PORT}\n'
+        f'Endpoint = {host}:{port}\n'
     ).encode('utf-8')
 
 
-def render_remote_script(slug, remote_octet, main_octet, main_pub, psk):
+def render_remote_script(slug, remote_octet, main_octet, port, main_pub, psk):
     'Установочный скрипт для нового сервера (Debian/Ubuntu).'
     return REMOTE_INSTALL_SCRIPT.replace('__SLUG__', slug) \
         .replace('__TUNIP__', f'10.8.0.{remote_octet}') \
         .replace('__TUNV6__', f'{V6_PREFIX}{remote_octet}') \
-        .replace('__PORT__', str(TUNNEL_PORT)) \
+        .replace('__PORT__', str(port)) \
         .replace('__MAINPUB__', main_pub) \
         .replace('__PSK__', psk) \
         .replace('__MAINTUNIP__', f'10.8.0.{main_octet}') \
