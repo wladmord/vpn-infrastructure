@@ -129,6 +129,6 @@ if [ $FAIL -eq 0 ]; then
   log "ГОТОВО. Отчёт: $REPORT"
   exit 0
 else
-  log "ГОТОВО С ОШИБКАМИ. Отчёт: $REPORT"
+  log "ГОТОВО С ОШИБКАМИ (см. FAIL выше). Отчёт: $REPORT"
   exit 1
 fi
