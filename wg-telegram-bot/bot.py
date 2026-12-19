@@ -12,6 +12,7 @@ import http.client
 import http.cookiejar
 import json
 import os
+import random
 import re
 import secrets as pysecrets
 import shutil
@@ -109,9 +110,9 @@ if [ "$HAS_V6" = "1" ]; then
   ip6tables -t nat -C POSTROUTING -s fdcc:ad94:bacf:61a4::/64 -o "$DEFIF" -j MASQUERADE 2>/dev/null || \
     ip6tables -t nat -A POSTROUTING -s fdcc:ad94:bacf:61a4::/64 -o "$DEFIF" -j MASQUERADE || true
 fi
-systemctl enable --now wg-quick@__SLUG__ >/dev/null 2>&1 || { echo "WGINSTALL_ERR не удалось запустить wg-quick@__SLUG__"; exit 15; }
+systemctl enable --now wg-quick@__SLUG__ >/dev/null 2>&1 || { echo "WGINSTALL_ERR не удалось запустить wg-quick@__SLUG__: $(journalctl -u wg-quick@__SLUG__ -n 3 --no-pager 2>/dev/null | grep -v '^--' | tail -1)"; exit 15; }
 sleep 1
-ip link show dev __SLUG__ >/dev/null 2>&1 || { echo "WGINSTALL_ERR интерфейс __SLUG__ не поднялся"; exit 16; }
+ip link show dev __SLUG__ >/dev/null 2>&1 || { echo "WGINSTALL_ERR интерфейс __SLUG__ не поднялся: $(journalctl -u wg-quick@__SLUG__ -n 3 --no-pager 2>/dev/null | grep -v '^--' | tail -1)"; exit 16; }
 echo "WGINSTALL_OK $REM_PUB $DEFIF $HAS_V6"
 '''
 
@@ -341,7 +342,30 @@ class TelegramApi:
 
     def download_file(self, file_path):
         'Сырые байты файла по file_path из getFile.'
-        return self._request('downloadFile', f'{self.path_prefix}/file/{file_path}', raw=True)
+        # Скачивание идёт ОТДЕЛЬНЫМ свежим соединением (не через общий
+        # persistent-коннект): большие бинарные ответы через общий коннект
+        # периодически ловили HTTP 404 от промежуточного прокси провайдера.
+        for attempt in (1, 2, 3):
+            conn = None
+            try:
+                conn = http.client.HTTPSConnection('api.telegram.org', 443, timeout=45)
+                conn.request('GET', f'{self.path_prefix}/file/{file_path}')
+                response = conn.getresponse()
+                payload = response.read()
+                if response.status != 200:
+                    raise RuntimeError(f'HTTP {response.status}')
+                return payload
+            except Exception as exc:
+                log(f'downloadFile attempt {attempt}: {exc}')
+                if attempt == 3:
+                    raise
+                time.sleep(2)
+            finally:
+                if conn is not None:
+                    try:
+                        conn.close()
+                    except Exception:
+                        pass
 
     def send_message(self, chat_id, text, reply_markup=None):
         fields = {'chat_id': chat_id, 'text': text}
@@ -449,32 +473,20 @@ class Bot:
     RESTORE_REPORT = Path('/run/vpn-restore-last-report.txt')
 
     def restore_domains(self):
-        """Домен каждого сервера: главный + выходы из статуса балансировщика."""
-        domains = {'main': self.RESTORE_MAIN_DOMAIN}
-        status = self.read_status()
-        for exit_info in (status or {}).get('exits', []):
-            if exit_info.get('host'):
-                domains[exit_info['slug']] = exit_info['host']
-        return domains
+        """Бэкапится только главный сервер (выходы настраиваются заново)."""
+        return {'main': self.RESTORE_MAIN_DOMAIN}
 
     def show_restore_menu(self):
-        domains = self.restore_domains()
         rows = [[{'text': '🖥 Главный сервер',
                   'callback_data': f"restoreask:main"}]]
-        status = self.read_status()
-        if status:
-            for exit_info in status.get('exits', []):
-                rows.append([{
-                    'text': f"🖥 {exit_info['label']}",
-                    'callback_data': f"restoreask:{exit_info['slug']}",
-                }])
         rows.append([{'text': '⬅️ В меню', 'callback_data': 'menu:root'}])
         self.tg.send_message(
             self.chat_id,
-            '♻️ Восстановление сервера из бэкапа — выбери, какой:\n\n'
-            'Будет восстановлен последний ночной снапшот. Текущее состояние '
-            'цели перед перезаписью сохраняется в /root/restore-backup-<время> '
-            'на самой цели.',
+            '♻️ Восстановление сервера из бэкапа.\n\n'
+            'Бэкапится только главный сервер (клиенты, панель, боты, '
+            'балансировщик). Будет восстановлен последний ночной снапшот. '
+            'Текущее состояние перед перезаписью сохраняется в '
+            '/root/restore-backup-<время> на самой цели.',
             reply_markup={'inline_keyboard': rows})
 
     def ask_restore(self, slug):
@@ -988,17 +1000,26 @@ class Bot:
             self.tg.send_message(self.chat_id,
                                  f'❌ Достигнут лимит: максимум {MAX_EXITS} туннелей.')
             return
-        file_path = self.tg.get_file(document.get('file_id', ''))
-        if not file_path:
-            self.tg.send_message(self.chat_id,
-                                 '❌ Не удалось получить файл у Telegram. Попробуй ещё раз.')
-            return
-        try:
-            data = self.tg.download_file(file_path)
-        except Exception as exc:
-            log(f'conf download error: {exc}')
-            self.tg.send_message(self.chat_id,
-                                 '❌ Ошибка скачивания файла. Попробуй ещё раз.')
+        data = None
+        file_path = None
+        for attempt in (1, 2):
+            file_path = self.tg.get_file(document.get('file_id', ''))
+            if not file_path:
+                self.tg.send_message(self.chat_id,
+                                     '❌ Не удалось получить файл у Telegram. Попробуй ещё раз.')
+                return
+            try:
+                data = self.tg.download_file(file_path)
+                break
+            except Exception as exc:
+                log(f'conf download error (attempt {attempt}): {exc}')
+                if attempt == 1:
+                    # file_path мог протухнуть: берём свежий и повторяем
+                    continue
+                self.tg.send_message(self.chat_id,
+                                     '❌ Ошибка скачивания файла. Попробуй ещё раз.')
+                return
+        if data is None:
             return
         if len(data) > 64 * 1024:
             self.tg.send_message(self.chat_id, '❌ Файл подозрительно большой для .conf.')
@@ -1032,7 +1053,9 @@ class Bot:
             reply_markup=self.tunnels_keyboard())
 
     # ---- провижининг WireGuard на новый сервер
-    TUNNEL_PORT = 51820
+    # Порт туннеля на выходе: случайный из диапазона, не пересекается
+    # с портами других туннелей (used_tunnel_ports/pick_tunnel_port).
+    TUNNEL_PORT_RANGE = (20000, 60999)
     V6_PREFIX = 'fdcc:ad94:bacf:61a4::cafe:'
 
     def start_newserver(self):
@@ -1042,8 +1065,9 @@ class Bot:
         self.tg.send_message(
             self.chat_id,
             '🛠 Установка WireGuard на новый сервер.\n\n'
-            'Шаг 1/3: пришли IP-адрес или доменное имя сервера '
-            '(порт фиксирован — 51820/udp, должен быть открыт). '
+            'Шаг 1/3: пришли IP-адрес или доменное имя сервера. '
+            'Порт UDP подбирается случайно (20000–60999) — диапазон '
+            'должен быть доступен снаружи. '
             '«отмена» — прервать.',
             reply_markup=self.main_menu())
 
@@ -1123,14 +1147,55 @@ class Bot:
 
     @staticmethod
     def pick_octets(used):
-        'Пара (main, remote) свободных октетов для нового туннеля.'
-        main = next(octet for octet in range(2, 250) if octet not in used)
-        remote = next(octet for octet in range(main + 1, 250)
-                      if octet not in used and octet != main)
+        'Пара (main, remote) случайных свободных октетов для нового туннеля.'
+        free = [octet for octet in range(2, 250) if octet not in used]
+        if len(free) < 2:
+            raise RuntimeError('no free tunnel octets')
+        main = random.choice(free)
+        free.remove(main)
+        remote = random.choice(free)
         return main, remote
 
+    @staticmethod
+    def used_tunnel_ports():
+        'Порты ListenPort/Endpoint, уже занятые существующими туннелями.'
+        ports = set()
+        for conf in EXITS_D.glob('*.conf'):
+            try:
+                for line in conf.read_text(encoding='utf-8').splitlines():
+                    key, _, value = line.partition('=')
+                    key = key.strip().lower()
+                    value = value.strip()
+                    if key == 'listenport' and value.isdigit():
+                        ports.add(int(value))
+                    elif key == 'endpoint' and ':' in value:
+                        port = value.rsplit(':', 1)[1].strip()
+                        if port.isdigit():
+                            ports.add(int(port))
+            except OSError:
+                continue
+        try:
+            for line in EXITS_INI.read_text(encoding='utf-8').splitlines():
+                if line.strip().lower().startswith('port') and '=' in line:
+                    port = line.split('=', 1)[1].strip()
+                    if port.isdigit():
+                        ports.add(int(port))
+        except OSError:
+            pass
+        return ports
+
     @classmethod
-    def render_main_conf(cls, slug, main_octet, host, priv, remote_pub, psk,
+    def pick_tunnel_port(cls):
+        'Случайный UDP-порт туннеля, не занятый другими туннелями.'
+        used = cls.used_tunnel_ports()
+        for _ in range(100):
+            port = random.randint(*cls.TUNNEL_PORT_RANGE)
+            if port not in used:
+                return port
+        raise RuntimeError('no free tunnel port')
+
+    @classmethod
+    def render_main_conf(cls, slug, main_octet, host, port, priv, remote_pub, psk,
                          has_v6=True):
         'Конфиг главной стороны туннеля (кладётся в exits.d).'
         marker = '' if has_v6 else '# ipv6 = off\n'
@@ -1150,16 +1215,16 @@ class Bot:
             f'PresharedKey = {psk}\n'
             f'AllowedIPs = 0.0.0.0/0{v6_allow}\n'
             f'PersistentKeepalive = 0\n'
-            f'Endpoint = {host}:{cls.TUNNEL_PORT}\n'
+            f'Endpoint = {host}:{port}\n'
         ).encode('utf-8')
 
     @classmethod
-    def render_remote_script(cls, slug, remote_octet, main_octet, main_pub, psk):
+    def render_remote_script(cls, slug, remote_octet, main_octet, port, main_pub, psk):
         'Установочный скрипт для нового сервера (Debian/Ubuntu).'
         return REMOTE_INSTALL_SCRIPT.replace('__SLUG__', slug) \
             .replace('__TUNIP__', f'10.8.0.{remote_octet}') \
             .replace('__TUNV6__', f'{cls.V6_PREFIX}{remote_octet}') \
-            .replace('__PORT__', str(cls.TUNNEL_PORT)) \
+            .replace('__PORT__', str(port)) \
             .replace('__MAINPUB__', main_pub) \
             .replace('__PSK__', psk) \
             .replace('__MAINTUNIP__', f'10.8.0.{main_octet}') \
@@ -1202,12 +1267,7 @@ class Bot:
         try:
             slug = self.derive_slug(host)
             main_octet, remote_octet = self.pick_octets(self.used_octets())
-        except Exception as exc:
-            log(f'provision prepare failed: {exc}')
-            self.tg.send_message(self.chat_id,
-                                 f'❌ Не удалось подготовить параметры: {exc}')
-            return
-        try:
+            port = self.pick_tunnel_port()
             priv = subprocess.run(['wg', 'genkey'], capture_output=True, text=True,
                                   timeout=10).stdout.strip()
             pub = subprocess.run(['wg', 'pubkey'], input=priv, capture_output=True,
@@ -1215,10 +1275,10 @@ class Bot:
             psk = subprocess.run(['wg', 'genpsk'], capture_output=True, text=True,
                                  timeout=10).stdout.strip()
         except Exception as exc:
-            log(f'keygen failed: {exc}')
-            self.tg.send_message(self.chat_id, f'❌ Ошибка генерации ключей: {exc}')
+            log(f'provision prepare/keygen failed: {exc}')
+            self.tg.send_message(self.chat_id, f'❌ Не удалось подготовить параметры: {exc}')
             return
-        script = self.render_remote_script(slug, remote_octet, main_octet, pub, psk)
+        script = self.render_remote_script(slug, remote_octet, main_octet, port, pub, psk)
         try:
             status, output = self.ssh_install(host, login, password, script)
         except Exception as exc:
@@ -1243,9 +1303,9 @@ class Bot:
                                  f'❌ Установка на {host} не удалась: {reason}')
             return
         log(f'provisioned {host}: slug={slug} main=10.8.0.{main_octet} '
-            f'remote=10.8.0.{remote_octet} has_v6={has_v6}')
+            f'remote=10.8.0.{remote_octet} port={port} has_v6={has_v6}')
         v6_on = has_v6 == '1'
-        conf = self.render_main_conf(slug, main_octet, host, priv, remote_pub,
+        conf = self.render_main_conf(slug, main_octet, host, port, priv, remote_pub,
                                      psk, has_v6=v6_on)
         self.provision = {'slug': slug, 'host': host, 'conf': conf}
         v6_note = '' if v6_on else '\n⚠️ На сервере нет IPv6 — туннель будет IPv4-only, балансировщик сам не будет слать через него IPv6-трафик.'
@@ -1823,13 +1883,17 @@ Endpoint = example.org:51820
     assert Bot.derive_slug('vpn3.example.com') == 'vpn3'
     assert re.fullmatch(r'[a-z0-9][a-z0-9_-]{0,14}', Bot.derive_slug('203.0.113.10'))
     main_o, remote_o = Bot.pick_octets({2, 3, 4, 7})
-    assert (main_o, remote_o) == (5, 6), (main_o, remote_o)
-    conf = Bot.render_main_conf('test3', 5, 'host.example.org', 'priv', 'pub', 'psk')
-    assert b'Endpoint = host.example.org:51820' in conf
+    assert main_o not in {2, 3, 4, 7} and remote_o not in {2, 3, 4, 7} \
+        and main_o != remote_o, (main_o, remote_o)
+    port = Bot.pick_tunnel_port()
+    assert 20000 <= port <= 60999
+    conf = Bot.render_main_conf('test3', 5, 'host.example.org', port, 'priv', 'pub', 'psk')
+    assert f'Endpoint = host.example.org:{port}'.encode() in conf
     assert b'Address = 10.8.0.5/32, fdcc:ad94:bacf:61a4::cafe:5/128' in conf
-    script = Bot.render_remote_script('test3', 6, 5, 'pub', 'psk')
+    script = Bot.render_remote_script('test3', 6, 5, port, 'pub', 'psk')
     assert 'WGINSTALL_OK' in script and '__SLUG__' not in script
     assert 'Address = 10.8.0.6/32$V6ADDR' in script
+    assert f'ListenPort = {port}' in script
     conf4 = Bot.render_main_conf('t', 5, 'h', 'p', 'u', 'k', has_v6=False)
     assert b'# ipv6 = off' in conf4 and b'::cafe:5' not in conf4
     assert b'AllowedIPs = 0.0.0.0/0\n' in conf4
