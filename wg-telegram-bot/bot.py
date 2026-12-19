@@ -1379,7 +1379,7 @@ class Bot:
         else:
             self.tg.send_message(self.chat_id,
                                  f"⚠️ Туннель «{slug}» добавлен, но пока нездоров: "
-                                 f"{exit_info['reason']}. Проверь, что 51820/udp открыт "
+                                 f"{exit_info['reason']}. Проверь, что UDP-порт туннеля открыт "
                                  f"снаружи (фаервол хостера).")
 
     # ---- handlers
