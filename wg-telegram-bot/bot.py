@@ -82,12 +82,12 @@ PrivateKey = $REM_PRIV
 Address = __TUNIP__/32$V6ADDR
 MTU = 1420
 ListenPort = __PORT__
+PostUp = ip route replace __MAINTUNIP__/32 dev %i; iptables -t nat -C POSTROUTING -s 10.8.0.0/24 -o $DEFIF -j MASQUERADE 2>/dev/null || iptables -t nat -A POSTROUTING -s 10.8.0.0/24 -o $DEFIF -j MASQUERADE; if ip -6 route show default >/dev/null 2>&1; then ip -6 route replace __MAINTUNV6__/128 dev %i; ip6tables -t nat -C POSTROUTING -s fdcc:ad94:bacf:61a4::/64 -o $DEFIF -j MASQUERADE 2>/dev/null || ip6tables -t nat -A POSTROUTING -s fdcc:ad94:bacf:61a4::/64 -o $DEFIF -j MASQUERADE; fi
+PostDown = ip route del __MAINTUNIP__/32 dev %i 2>/dev/null; iptables -t nat -D POSTROUTING -s 10.8.0.0/24 -o $DEFIF -j MASQUERADE 2>/dev/null; ip -6 route del __MAINTUNV6__/128 dev %i 2>/dev/null; ip6tables -t nat -D POSTROUTING -s fdcc:ad94:bacf:61a4::/64 -o $DEFIF -j MASQUERADE 2>/dev/null; true
 
 [Peer]
 PublicKey = __MAINPUB__
 PresharedKey = __PSK__
-PostUp = ip route replace __MAINTUNIP__/32 dev %i; iptables -t nat -C POSTROUTING -s 10.8.0.0/24 -o $DEFIF -j MASQUERADE 2>/dev/null || iptables -t nat -A POSTROUTING -s 10.8.0.0/24 -o $DEFIF -j MASQUERADE; if ip -6 route show default >/dev/null 2>&1; then ip -6 route replace __MAINTUNV6__/128 dev %i; ip6tables -t nat -C POSTROUTING -s fdcc:ad94:bacf:61a4::/64 -o $DEFIF -j MASQUERADE 2>/dev/null || ip6tables -t nat -A POSTROUTING -s fdcc:ad94:bacf:61a4::/64 -o $DEFIF -j MASQUERADE; fi
-PostDown = ip route del __MAINTUNIP__/32 dev %i 2>/dev/null; iptables -t nat -D POSTROUTING -s 10.8.0.0/24 -o $DEFIF -j MASQUERADE 2>/dev/null; ip -6 route del __MAINTUNV6__/128 dev %i 2>/dev/null; ip6tables -t nat -D POSTROUTING -s fdcc:ad94:bacf:61a4::/64 -o $DEFIF -j MASQUERADE 2>/dev/null; true
 AllowedIPs = __MAINTUNIP__/32$V6ALLOW
 PersistentKeepalive = 25
 EOF
@@ -436,7 +436,7 @@ class Bot:
                 [{'text': '📋 Клиенты'}, {'text': '➕ Новый клиент'}],
                 [{'text': '🌐 Статус выходов'}, {'text': '🚇 Туннели'}],
                 [{'text': '📊 Трафик'}],
-                [{'text': '📤 Загрузить туннель'}, {'text': '🛠 Новый сервер'}],
+                [{'text': '📤 Загрузить туннель'}],
                 [{'text': '🖥 Сервера'}],
                 [{'text': '🔄 Перезагрузка'}, {'text': '♻️ Восстановление'}],
             ],
@@ -802,7 +802,7 @@ class Bot:
                              + (f" → {label}" if label else ''),
                              reply_markup={'inline_keyboard': [[
                                  {'text': '⬅️ К клиенту', 'callback_data': f'client:{client_id}'},
-                             ]]})
+                             ]}})
 
     def show_tunnels_howto(self):
         self.tg.send_message(
@@ -1414,6 +1414,13 @@ class Bot:
     def delete_server(self, slug):
         ok, error = self.remove_exit(slug)
         if not ok:
+            if 'не найден в конфигурации' in error and any(
+                    e.get('slug') == slug for e in self.list_servers()):
+                self.tg.send_message(
+                    self.chat_id,
+                    f'🗑 Сервер «{slug}» уже удалён — балансировщик сейчас '
+                    'применяет изменение. Список обновится через ~20 секунд.')
+                return
             self.tg.send_message(self.chat_id, f'❌ {error}.')
             return
         self.tg.send_message(
@@ -1629,7 +1636,7 @@ class Bot:
             reply_markup={'inline_keyboard': [
                 [{'text': '🖥 По серверам', 'callback_data': 'traf:exits'}],
                 [{'text': '📊 Общий', 'callback_data': 'menu:traffic'},
-                 {'text': '⬅️ В меню', 'callback_data': 'menu:root'}],
+                 {'text': '⬅️ Меню', 'callback_data': 'menu:root'}],
             ]})
 
     def show_traffic_exits(self):
@@ -1640,7 +1647,7 @@ class Bot:
             reply_markup={'inline_keyboard': [
                 [{'text': '👥 По клиентам', 'callback_data': 'traf:clients'}],
                 [{'text': '📊 Общий', 'callback_data': 'menu:traffic'},
-                 {'text': '⬅️ В меню', 'callback_data': 'menu:root'}],
+                 {'text': '⬅️ Меню', 'callback_data': 'menu:root'}],
             ]})
 
     def handle_callback(self, callback):
@@ -1665,8 +1672,6 @@ class Bot:
             self.show_tunnels_howto()
         elif data == 'tunnels:upload':
             self.start_tunnel_upload()
-        elif data == 'menu:newserver':
-            self.start_newserver()
         elif data == 'menu:servers':
             self.show_servers()
         elif data == 'servers:add':
@@ -1754,7 +1759,6 @@ class Bot:
             '🚇 Туннели': self.show_tunnels,
             '📊 Трафик': self.show_traffic,
             '📤 Загрузить туннель': self.start_tunnel_upload,
-            '🛠 Новый сервер': self.start_newserver,
             '🖥 Сервера': self.show_servers,
             '🔄 Перезагрузка': self.show_reboot_menu,
             '♻️ Восстановление': self.show_restore_menu,
