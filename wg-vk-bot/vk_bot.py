@@ -528,7 +528,7 @@ class Bot:
                   f'Конфиг главной стороны готов. Что с ним сделать?',
                   kb(('📄 Получить .conf файл', 'srv:file'),
                      ('⚡ Сразу в балансировку', 'srv:add'),
-                     ('⬅️ Меню', 'menu')))
+                     ('⬅️ В меню', 'menu')))
 
     def provision_send_file(self):
         provision = self.provision
