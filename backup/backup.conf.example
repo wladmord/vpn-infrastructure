@@ -1,10 +1,8 @@
-# Пароли root VPS (используются backup.sh)
+# Пароль root ГЛАВНОГО VPS (используется backup.sh)
 PASS_ONEDASH='ПАРОЛЬ'
-PASS_TEST1='ПАРОЛЬ'
-PASS_TEST2='ПАРОЛЬ'
 
-# Что бэкапить на главном сервере
-PATHS_MAIN="/etc/wireguard /etc/wg-balance /etc/wg-panel /etc/vpn-vk-bot /etc/vpn-vk-monitor /etc/vpn-telegram-bot /etc/vpn-telegram-monitor /var/lib/vpn-vk-monitor /var/lib/vpn-telegram-monitor /etc/systemd/system /etc/letsencrypt /etc/docker /etc/vpn-restore /etc/duckdns /etc/vpn-traffic /etc/cron.d /etc/sysctl.d /usr/local/lib/wg-balance /usr/local/lib/vpn-traffic /usr/local/lib/vpn-telegram-bot /usr/local/lib/vpn-vk-bot /usr/local/sbin"
-
-# Что бэкапить на выходах (vpn1/vpn2)
-PATHS_EXIT="/etc/docker /etc/systemd/system /etc/netplan /opt/amnezia"
+# Что бэкапить на главном сервере.
+# Включает данные wg-easy (клиенты!): /etc/docker/containers/wg-easy/wireguard.
+# Без сетевой идентичности: /etc/netplan и публичные IP не бэкапятся —
+# снапшот предназначен для переноса на НОВЫЙ сервер.
+PATHS_MAIN="/etc/wireguard /etc/wg-balance /etc/wg-panel /etc/vpn-vk-bot /etc/vpn-vk-monitor /etc/vpn-telegram-bot /etc/vpn-telegram-monitor /var/lib/vpn-vk-monitor /var/lib/vpn-telegram-monitor /etc/systemd/system /etc/letsencrypt /etc/docker /etc/vpn-restore /etc/duckdns /etc/vpn-traffic /etc/cron.d /etc/sysctl.d /usr/local/lib/wg-balance /usr/local/lib/vpn-traffic /usr/local/lib/vpn-telegram-bot /usr/local/lib/vpn-vk-bot /usr/local/lib/vpn-telegram-monitor /usr/local/lib/vpn-vk-monitor /usr/local/sbin /etc/nginx /etc/fail2ban /etc/ssh"

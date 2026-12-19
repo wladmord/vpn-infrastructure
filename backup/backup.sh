@@ -1,8 +1,9 @@
 #!/bin/bash
-# Ежедневный бэкап VPN-инфраструктуры (3 VPS) на домашний сервер.
-# Запуск: cron 01:00, хосты бэкапятся по очереди (обычно заканчивает до 03:00).
+# Ежедневный бэкап ГЛАВНОГО VPN-сервера на домашний сервер.
+# Запуск: cron 01:00 (обычно заканчивает до 02:00).
 # Структура: /data/Backup_vpn_server/<домен>/<YYYY-MM-DD>/... + ссылка latest
 # Храним 30 последних снапшотов. Пароли — в backup.conf (права 600).
+# Выходы НЕ бэкапятся: они пересоздаются ботом за минуты.
 
 set -u
 BASE=/data/Backup_vpn_server
@@ -47,9 +48,7 @@ backup_host() {
     log "=== ГОТОВО $name ==="
 }
 
-# по очереди: сначала главный, потом выходы
+# бэкапится только главный сервер
 backup_host vpn0.example.com vpn0.example.com "$PASS_ONEDASH" "$PATHS_MAIN"
-backup_host vpn1.example.com  vpn1.example.com  "$PASS_TEST1"  "$PATHS_EXIT"
-backup_host vpn2.example.com  vpn2.example.com  "$PASS_TEST2"  "$PATHS_EXIT"
 
-log "ВСЕ БЭКАПЫ ЗАВЕРШЕНЫ"
+log "БЭКАП ЗАВЕРШЕН"
