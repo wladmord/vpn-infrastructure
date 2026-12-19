@@ -297,7 +297,7 @@ class Bot:
             status.get('route_mode'), status.get('route_mode'))
         lines = [f'🚇 Туннели — режим: {mode}', '']
         for exit_info in exits:
-            icon = EMOJI_ON if exit_info['healthy'] else '🔴'
+            icon = EMOJI_ON if exit_info['healthy'] else EMOJI_OFF
             lines.append(f"{icon} {exit_info['label']} ({exit_info['slug']}) — "
                          f"{exit_info['reason']}")
         lines.append('')
@@ -528,7 +528,7 @@ class Bot:
                   f'Конфиг главной стороны готов. Что с ним сделать?',
                   kb(('📄 Получить .conf файл', 'srv:file'),
                      ('⚡ Сразу в балансировку', 'srv:add'),
-                     ('⬅️ В меню', 'menu')))
+                     ('⬅️ Меню', 'menu')))
 
     def provision_send_file(self):
         provision = self.provision
@@ -802,8 +802,8 @@ class Bot:
                               caption=f'Конфиг клиента {client["name"]}')
 
     def send_qr(self, client_id):
-            client = next((c for c in (self.wg.list_clients() or [])
-                           if c['id'] == client_id), None)
+        client = next((c for c in (self.wg.list_clients() or [])
+                       if c['id'] == client_id), None)
         if client is None:
             self.send('Клиент не найден.')
             return
