@@ -48,7 +48,6 @@
 | `duckdns/` | Автоматизация смены IP: выходы сами обновляют свою DNS-запись, главный синхронизирует endpoint туннелей |
 | `traffic/` | Счётчик трафика: интерфейсы главного, клиенты wg-easy, выходы; просмотр через ботов |
 | `net-guard/` | Сторож дефолтного маршрута: авто-лечение eth0 при молчаливой потере маршрута |
-| `tproxy/` | Telegram WEB Proxy (Amnezia: mtproto-proxy + tproxy-server + Caddy) на 443/tcp; исходящий трафик балансируется wg-balance |
 | `apt-upgrade/` | Ночное обновление пакетов по таймеру (04:00 локального времени) + принудительная перезагрузка |
 | `scripts/` | Хелперы деплоя и SSH (пароль только через переменную окружения) |
 
@@ -206,40 +205,6 @@ traffic.db`), отрицательные дельты (ребут) clamp-ятс�
 Список выходов с root-паролями — `/etc/vpn-traffic/exits.json` (600),
 шаблон — `traffic/exits.json.example`. Просмотр: кнопка 📊 Трафик в обоих
 ботах (сводка → по клиентам / по выходам).
-
-## Telegram WEB Proxy (`tproxy/`)
-
-Прокси для мессенджера (Amnezia TProxy): внутри контейнера крутятся
-mtproto-proxy (backend 127.0.0.1:2398), tproxy-server (carrier_mode https)
-и Caddy (TLS на 443/tcp). Клиенту в Telegram добавляется ссылка вида
-`tg://webproxy?server=<домен>&secret=<secret>` (порт всегда 443; ручной
-ввод: Host + Secret, тип «WEB Proxy»). Обязательно: домен, указывающий на
-главный сервер, свободный порт 443/tcp; порт 80 может быть занят nginx —
-Caddy возьмёт сертификат через TLS-ALPN-01.
-
-Установка (файлы `tproxy/` уже санитизированы — подставить реальные
-secret/hostname/IP):
-
-```bash
-mkdir -p /etc/docker/containers/tproxy
-cp -r tproxy/build /etc/docker/containers/tproxy/ && cp -r tproxy/data /etc/docker/containers/tproxy/
-# data/secret: openssl rand -hex 16; data/proxy-secret — от продвинутой
-# установки Amnezia; hostname в data/{config.json,tproxy-meta,Caddyfile,site}
-# и EXTERNAL_IP при запуске — реальные значения сервера.
-docker network create --subnet 172.30.0.0/24 tproxy-net
-cd /etc/docker/containers/tproxy/build && docker build -t amnezia-tproxy-main:latest .
-docker run -d --name amnezia-tproxy --restart always \
-  -e EXTERNAL_IP=XX.XX.XX.XX -p 443:443 \
-  -v /etc/docker/containers/tproxy/data:/data \
-  --network tproxy-net --ip 172.30.0.2 \
-  amnezia-tproxy-main:latest
-```
-
-Исходящий трафик контейнера в сети Telegram балансируется wg-balance:
-`balance.py` помечает форвардные пакеты из `TPROXY_SUBNET` (172.30.0.0/24)
-в mangle PREROUTING тем же случайным fwmark, что и хостовый Telegram-трафик,
-и SNAT-ит их в адрес активного туннеля (цепочка `WG-BALANCE-TG-SNAT`).
-Менять порт/секрет после установки нельзя — сломается выданная ссылка.
 
 Важно: на сервере с клиентским VPN conntrack-таблица должна быть большой —
 иначе при всплесках переподключений (`nf_conntrack: table full`) начинают

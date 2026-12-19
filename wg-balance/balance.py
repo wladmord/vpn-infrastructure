@@ -31,12 +31,6 @@ TELEGRAM_V6 = [
     '2a0a:f280::/32',
 ]
 
-# Подсеть docker-сети контейнера amnezia-tproxy (Telegram WEB Proxy) на
-# главном сервере. Её исходящий трафик в сети Telegram балансируется так же,
-# как трафик самого хоста: пометка в mangle PREROUTING (для форварда) +
-# SNAT в адрес туннеля.
-TPROXY_SUBNET = '172.30.0.0/24'
-
 CONFIG = Path('/etc/wg-balance/exits.ini')
 EXITS_D = Path('/etc/wg-balance/exits.d')
 PINS_FILE = Path('/etc/wg-balance/pins.ini')
@@ -476,15 +470,6 @@ def ensure_telegram_marking(exits):
         result = run([command, '-t', 'mangle', '-I', 'OUTPUT', '1'] + jump[1:], timeout=5)
         if result.returncode != 0:
             log(f'WARN: cannot jump host OUTPUT to {chain}: {result.stderr.strip()}')
-        if command == 'iptables':
-            # Форвардный трафик контейнера tproxy: для него OUTPUT не
-            # срабатывает (пакет порождён не хостом), поэтому помечаем в
-            # PREROUTING — до route lookup, fwmark-правила уже применятся.
-            jump = ['PREROUTING', '-s', TPROXY_SUBNET, '-p', 'tcp', '-j', chain]
-            delete_mangle_rule(command, jump)
-            result = run([command, '-t', 'mangle', '-I', 'PREROUTING', '2'] + jump[1:], timeout=5)
-            if result.returncode != 0:
-                log(f'WARN: cannot jump PREROUTING to {chain}: {result.stderr.strip()}')
 
 
 def ensure_telegram_snat(exits, targets):
@@ -515,15 +500,6 @@ def ensure_telegram_snat(exits, targets):
                       '-j', 'SNAT', '--to-source', source], timeout=5)
         if result.returncode != 0:
             log(f'WARN: cannot add tg snat for {target}: {result.stderr.strip()}')
-        # Тот же SNAT для форвардного трафика контейнера tproxy: у него src
-        # из docker-подсети (не LOCAL), addrtype-правило выше его не поймает.
-        result = run(['iptables', '-t', 'nat', '-A', chain,
-                      '-o', target,
-                      '-s', TPROXY_SUBNET,
-                      '-m', 'mark', '--mark', f'0x{exit_info["mark"]:x}',
-                      '-j', 'SNAT', '--to-source', source], timeout=5)
-        if result.returncode != 0:
-            log(f'WARN: cannot add tg snat (tproxy) for {target}: {result.stderr.strip()}')
     check = run(['iptables', '-t', 'nat', '-C', 'POSTROUTING', '-j', chain], timeout=5)
     if check.returncode != 0:
         result = run(['iptables', '-t', 'nat', '-I', 'POSTROUTING', '1', '-j', chain], timeout=5)
