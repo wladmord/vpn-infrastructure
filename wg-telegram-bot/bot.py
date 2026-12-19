@@ -802,7 +802,7 @@ class Bot:
                              + (f" → {label}" if label else ''),
                              reply_markup={'inline_keyboard': [[
                                  {'text': '⬅️ К клиенту', 'callback_data': f'client:{client_id}'},
-                             ]}})
+                             ]]})}
 
     def show_tunnels_howto(self):
         self.tg.send_message(
