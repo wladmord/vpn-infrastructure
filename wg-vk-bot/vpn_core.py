@@ -3,18 +3,20 @@
 
 Содержит: wg-easy API, загрузку/проверку wg-quick конфигов, подбор адресов
 и SSH-провижининг новых серверов-выходов, закрепления клиентов, выборку
-трафика по туннелям, генерацию QR. Используется vk_bot.py (и позже —
+трафика по туннелям, генерацию QR. Используется vk_bot.py (и позже—
 Telegram-ботом).
 
 QR использует вендоризованные чисто-Python пакеты из каталога vendor/
 рядом с этим файлом (qrcode + pypng), внешних зависимостей системы нет.
 """
+import configparser
 import http.client
 import http.cookiejar
 import json
 import os
 import re
 import secrets as pysecrets
+import shutil
 import signal
 import socket
 import subprocess
@@ -321,6 +323,84 @@ def save_tunnel_conf(slug, data):
     except OSError as exc:
         log(f'conf save error: {exc}')
         return None, f'не удалось сохранить: {exc}'
+
+
+# ------------------------------------------------------------ сервера (выходы)
+
+def list_servers():
+    'Список серверов-выходов из статуса балансировщика: slug, label, host, healthy.'
+    data = read_status()
+    if not data:
+        return []
+    return [
+        {
+            'slug': entry.get('slug', ''),
+            'label': entry.get('label', ''),
+            'host': entry.get('host', ''),
+            'healthy': bool(entry.get('healthy')),
+        }
+        for entry in data.get('exits', [])
+    ]
+
+
+def delete_server(slug):
+    """Убирает сервер-выход из балансировки: секция [exit:slug] вырезается из
+    exits.ini (либо удаляется exits.d/<slug>.conf для динамических выходов),
+    конфиг туннеля бэкапится в /root/deleted-<slug>-<дата>.conf. Балансировщик
+    замечает изменение за ~10-20 с и сам гасит интерфейс; клиенты переходят
+    на оставшиеся выходы. Сам VPS при этом не трогаем. Возвращает (ok, error)."""
+    if not re.fullmatch(r'[a-z0-9][a-z0-9_-]{0,14}', slug or ''):
+        return False, f'некорректное имя сервера: {slug!r}'
+    slugs = existing_exit_slugs()
+    if slug not in slugs:
+        return False, f'сервер «{slug}» не найден в конфигурации'
+    if len(slugs) <= 1:
+        return False, 'это последний сервер — после удаления VPN полностью встанет'
+    config_path = None
+    try:
+        dynamic = EXITS_D / f'{slug}.conf'
+        if dynamic.exists():
+            config_path = dynamic
+            dynamic.unlink()
+        else:
+            parser = configparser.ConfigParser(interpolation=None)
+            parser.read(EXITS_INI, encoding='utf-8')
+            section = f'exit:{slug}'
+            if not parser.has_section(section):
+                return False, f'секция [{section}] не найдена в exits.ini'
+            config = parser.get(section, 'config', fallback='').strip()
+            if config:
+                config_path = Path(config)
+            parser.remove_section(section)
+            tmp = EXITS_INI.with_suffix('.tmp')
+            with tmp.open('w', encoding='utf-8') as handle:
+                parser.write(handle)
+            os.replace(tmp, EXITS_INI)
+    except OSError as exc:
+        return False, f'не удалось обновить конфигурацию балансировщика: {exc}'
+    if config_path is not None and Path(config_path).exists():
+        stamp = time.strftime('%Y%m%d-%H%M%S')
+        backup = Path(f'/root/deleted-{slug}-{stamp}.conf')
+        try:
+            shutil.copy2(str(config_path), str(backup))
+            Path(config_path).unlink()
+        except OSError as exc:
+            return False, (f'балансировщик обновлён, но не удалось убрать '
+                           f'{config_path}: {exc}')
+    # снимаем закрепления клиентов на удалённый выход
+    try:
+        parser = configparser.ConfigParser(interpolation=None)
+        parser.optionxform = str
+        if PINS_FILE.exists():
+            parser.read(PINS_FILE, encoding='utf-8')
+            if parser.has_section('pins'):
+                pins = {ip: s for ip, s in parser.items('pins')
+                        if s.strip() != slug}
+                write_pins(pins)
+    except OSError as exc:
+        log(f'pins cleanup after server delete failed: {exc}')
+    log(f'server deleted: {slug}')
+    return True, None
 
 
 # ------------------------------------------------------------ закрепления
