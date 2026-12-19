@@ -85,12 +85,12 @@ PrivateKey = $REM_PRIV
 Address = __TUNIP__/32$V6ADDR
 MTU = 1420
 ListenPort = __PORT__
+PostUp = ip route replace __MAINTUNIP__/32 dev %i; iptables -t nat -C POSTROUTING -s 10.8.0.0/24 -o $DEFIF -j MASQUERADE 2>/dev/null || iptables -t nat -A POSTROUTING -s 10.8.0.0/24 -o $DEFIF -j MASQUERADE; if ip -6 route show default >/dev/null 2>&1; then ip -6 route replace __MAINTUNV6__/128 dev %i; ip6tables -t nat -C POSTROUTING -s fdcc:ad94:bacf:61a4::/64 -o $DEFIF -j MASQUERADE 2>/dev/null || ip6tables -t nat -A POSTROUTING -s fdcc:ad94:bacf:61a4::/64 -o $DEFIF -j MASQUERADE; fi
+PostDown = ip route del __MAINTUNIP__/32 dev %i 2>/dev/null; iptables -t nat -D POSTROUTING -s 10.8.0.0/24 -o $DEFIF -j MASQUERADE 2>/dev/null; ip -6 route del __MAINTUNV6__/128 dev %i 2>/dev/null; ip6tables -t nat -D POSTROUTING -s fdcc:ad94:bacf:61a4::/64 -o $DEFIF -j MASQUERADE 2>/dev/null; true
 
 [Peer]
 PublicKey = __MAINPUB__
 PresharedKey = __PSK__
-PostUp = ip route replace __MAINTUNIP__/32 dev %i; iptables -t nat -C POSTROUTING -s 10.8.0.0/24 -o $DEFIF -j MASQUERADE 2>/dev/null || iptables -t nat -A POSTROUTING -s 10.8.0.0/24 -o $DEFIF -j MASQUERADE; if ip -6 route show default >/dev/null 2>&1; then ip -6 route replace __MAINTUNV6__/128 dev %i; ip6tables -t nat -C POSTROUTING -s fdcc:ad94:bacf:61a4::/64 -o $DEFIF -j MASQUERADE 2>/dev/null || ip6tables -t nat -A POSTROUTING -s fdcc:ad94:bacf:61a4::/64 -o $DEFIF -j MASQUERADE; fi
-PostDown = ip route del __MAINTUNIP__/32 dev %i 2>/dev/null; iptables -t nat -D POSTROUTING -s 10.8.0.0/24 -o $DEFIF -j MASQUERADE 2>/dev/null; ip -6 route del __MAINTUNV6__/128 dev %i 2>/dev/null; ip6tables -t nat -D POSTROUTING -s fdcc:ad94:bacf:61a4::/64 -o $DEFIF -j MASQUERADE 2>/dev/null; true
 AllowedIPs = __MAINTUNIP__/32$V6ALLOW
 PersistentKeepalive = 25
 EOF
