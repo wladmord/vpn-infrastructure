@@ -29,7 +29,7 @@ from pathlib import Path
 
 SECRETS = Path('/etc/vpn-telegram-bot/secrets.env')
 STATE_DIR = Path('/run/vpn-telegram-bot')
-WG_EASY_URL = 'http://127.1:51821'
+WG_EASY_URL = 'http://127.0.0.1:51821'
 BALANCE_STATUS = Path('/run/wg-balance/status.json')
 PINS_FILE = Path('/etc/wg-balance/pins.ini')
 EXITS_INI = Path('/etc/wg-balance/exits.ini')
@@ -38,7 +38,7 @@ MAX_EXITS = 5
 ACCOUNT_CHAINS = (
     ('iptables', 'WG-ACCOUNT-V4', 'ipv4Address'),
 )
-MAP_BASE = 128  # клиент 10.X виден на хосте как 10.42.42.(128+X), X=2..127
+MAP_BASE = 128  # клиент 10.8.0.X виден на хосте как 10.42.42.(128+X), X=2..127
 STOP = False
 
 # Вендоризованные чисто-Python пакеты (qrcode, pypng) для генерации QR.
@@ -83,8 +83,8 @@ PrivateKey = $REM_PRIV
 Address = __TUNIP__/32$V6ADDR
 MTU = 1420
 ListenPort = __PORT__
-PostUp = ip route replace __MAINTUNIP__/32 dev %i; iptables -t nat -C POSTROUTING -s 10.0/24 -o $DEFIF -j MASQUERADE 2>/dev/null || iptables -t nat -A POSTROUTING -s 10.0/24 -o $DEFIF -j MASQUERADE; if ip -6 route show default >/dev/null 2>&1; then ip -6 route replace __MAINTUNV6__/128 dev %i; ip6tables -t nat -C POSTROUTING -s fdcc:ad94:bacf:61a4::/64 -o $DEFIF -j MASQUERADE 2>/dev/null || ip6tables -t nat -A POSTROUTING -s fdcc:ad94:bacf:61a4::/64 -o $DEFIF -j MASQUERADE; fi; /usr/local/sbin/wg-forward-fix %i up
-PostDown = ip route del __MAINTUNIP__/32 dev %i 2>/dev/null; iptables -t nat -D POSTROUTING -s 10.0/24 -o $DEFIF -j MASQUERADE 2>/dev/null; ip -6 route del __MAINTUNV6__/128 dev %i 2>/dev/null; ip6tables -t nat -D POSTROUTING -s fdcc:ad94:bacf:61a4::/64 -o $DEFIF -j MASQUERADE 2>/dev/null; /usr/local/sbin/wg-forward-fix %i down; true
+PostUp = ip route replace __MAINTUNIP__/32 dev %i; iptables -t nat -C POSTROUTING -s 10.8.0.0/24 -o $DEFIF -j MASQUERADE 2>/dev/null || iptables -t nat -A POSTROUTING -s 10.8.0.0/24 -o $DEFIF -j MASQUERADE; if ip -6 route show default >/dev/null 2>&1; then ip -6 route replace __MAINTUNV6__/128 dev %i; ip6tables -t nat -C POSTROUTING -s fdcc:ad94:bacf:61a4::/64 -o $DEFIF -j MASQUERADE 2>/dev/null || ip6tables -t nat -A POSTROUTING -s fdcc:ad94:bacf:61a4::/64 -o $DEFIF -j MASQUERADE; fi; /usr/local/sbin/wg-forward-fix %i up
+PostDown = ip route del __MAINTUNIP__/32 dev %i 2>/dev/null; iptables -t nat -D POSTROUTING -s 10.8.0.0/24 -o $DEFIF -j MASQUERADE 2>/dev/null; ip -6 route del __MAINTUNV6__/128 dev %i 2>/dev/null; ip6tables -t nat -D POSTROUTING -s fdcc:ad94:bacf:61a4::/64 -o $DEFIF -j MASQUERADE 2>/dev/null; /usr/local/sbin/wg-forward-fix %i down; true
 
 [Peer]
 PublicKey = __MAINPUB__
@@ -104,8 +104,8 @@ sysctl -w net.netfilter.nf_conntrack_max=262144 >/dev/null 2>&1 || true
 if [ "$HAS_V6" = "1" ]; then
   sysctl -w net.ipv6.conf.all.forwarding=1 >/dev/null 2>&1 || true
 fi
-iptables -t nat -C POSTROUTING -s 10.0/24 -o "$DEFIF" -j MASQUERADE 2>/dev/null || \
-  iptables -t nat -A POSTROUTING -s 10.0/24 -o "$DEFIF" -j MASQUERADE
+iptables -t nat -C POSTROUTING -s 10.8.0.0/24 -o "$DEFIF" -j MASQUERADE 2>/dev/null || \
+  iptables -t nat -A POSTROUTING -s 10.8.0.0/24 -o "$DEFIF" -j MASQUERADE
 if [ "$HAS_V6" = "1" ]; then
   ip6tables -t nat -C POSTROUTING -s fdcc:ad94:bacf:61a4::/64 -o "$DEFIF" -j MASQUERADE 2>/dev/null || \
     ip6tables -t nat -A POSTROUTING -s fdcc:ad94:bacf:61a4::/64 -o "$DEFIF" -j MASQUERADE || true
@@ -1167,7 +1167,7 @@ class Bot:
         raise RuntimeError('no free slug')
 
     def used_octets(self):
-        'Занятые октеты 10.x: клиенты wg-easy + адреса существующих туннелей.'
+        'Занятые октеты 10.8.0.x: клиенты wg-easy + адреса существующих туннелей.'
         used = set()
         for client in (self.wg.list_clients() or []):
             octet = self.client_octet(client.get('ipv4Address'))
@@ -1243,14 +1243,14 @@ class Bot:
             f'[Interface]\n'
             f'Table = off\n'
             f'PrivateKey = {priv}\n'
-            f'Address = 10.{main_octet}/32{v6_addr}\n'
+            f'Address = 10.8.0.{main_octet}/32{v6_addr}\n'
             f'MTU = 1420\n'
-            f'DNS = 1.1, 2606:4700:4700::1111\n'
+            f'DNS = 1.1.1.1, 2606:4700:4700::1111\n'
             f'\n'
             f'[Peer]\n'
             f'PublicKey = {remote_pub}\n'
             f'PresharedKey = {psk}\n'
-            f'AllowedIPs = 0.0/0{v6_allow}\n'
+            f'AllowedIPs = 0.0.0.0/0{v6_allow}\n'
             f'PersistentKeepalive = 0\n'
             f'Endpoint = {host}:{port}\n'
         ).encode('utf-8')
@@ -1259,12 +1259,12 @@ class Bot:
     def render_remote_script(cls, slug, remote_octet, main_octet, port, main_pub, psk):
         'Установочный скрипт для нового сервера (Debian/Ubuntu).'
         return REMOTE_INSTALL_SCRIPT.replace('__SLUG__', slug) \
-            .replace('__TUNIP__', f'10.{remote_octet}') \
+            .replace('__TUNIP__', f'10.8.0.{remote_octet}') \
             .replace('__TUNV6__', f'{cls.V6_PREFIX}{remote_octet}') \
             .replace('__PORT__', str(port)) \
             .replace('__MAINPUB__', main_pub) \
             .replace('__PSK__', psk) \
-            .replace('__MAINTUNIP__', f'10.{main_octet}') \
+            .replace('__MAINTUNIP__', f'10.8.0.{main_octet}') \
             .replace('__MAINTUNV6__', f'{cls.V6_PREFIX}{main_octet}')
 
     @staticmethod
@@ -1339,8 +1339,8 @@ class Bot:
             self.tg.send_message(self.chat_id,
                                  f'❌ Установка на {host} не удалась: {reason}')
             return
-        log(f'provisioned {host}: slug={slug} main=10.{main_octet} '
-            f'remote=10.{remote_octet} port={port} has_v6={has_v6}')
+        log(f'provisioned {host}: slug={slug} main=10.8.0.{main_octet} '
+            f'remote=10.8.0.{remote_octet} port={port} has_v6={has_v6}')
         v6_on = has_v6 == '1'
         conf = self.render_main_conf(slug, main_octet, host, port, priv, remote_pub,
                                      psk, has_v6=v6_on)
@@ -1349,8 +1349,8 @@ class Bot:
         self.tg.send_message(
             self.chat_id,
             f'✅ Готово! На {host} WireGuard установлен и настроен.\n'
-            f'Туннель «{slug}»: главная сторона 10.{main_octet}, '
-            f'удалённая 10.{remote_octet}.{v6_note}\n\n'
+            f'Туннель «{slug}»: главная сторона 10.8.0.{main_octet}, '
+            f'удалённая 10.8.0.{remote_octet}.{v6_note}\n\n'
             f'Конфиг главной стороны готов. Что с ним сделать?',
             reply_markup={'inline_keyboard': [[
                 {'text': '📄 Получить .conf файл', 'callback_data': 'srv:file'},
@@ -1896,11 +1896,11 @@ def self_test():
     good = b'''# label = selftest tunnel
 [Interface]
 PrivateKey = x
-Address = 10.2/32
+Address = 10.9.0.2/32
 
 [Peer]
 PublicKey = y
-AllowedIPs = 0.0/0
+AllowedIPs = 0.0.0.0/0
 Endpoint = example.org:51820
 '''
     ok, error, host, label = Bot.validate_conf(good)
@@ -1914,11 +1914,11 @@ Endpoint = example.org:51820
     assert not Bot.existing_exit_slugs() is None
     # --- провижининг: чистые функции
     assert Bot.valid_host('vpn3.example.com')
-    assert Bot.valid_host('203.113.10')
+    assert Bot.valid_host('203.0.113.10')
     assert not Bot.valid_host('bad..host')
-    assert not Bot.valid_host('256.1')
+    assert not Bot.valid_host('256.1.1.1')
     assert Bot.derive_slug('vpn3.example.com') == 'vpn3'
-    assert re.fullmatch(r'[a-z0-9][a-z0-9_-]{0,14}', Bot.derive_slug('203.113.10'))
+    assert re.fullmatch(r'[a-z0-9][a-z0-9_-]{0,14}', Bot.derive_slug('203.0.113.10'))
     main_o, remote_o = Bot.pick_octets({2, 3, 4, 7})
     assert main_o not in {2, 3, 4, 7} and remote_o not in {2, 3, 4, 7} \
         and main_o != remote_o, (main_o, remote_o)
@@ -1926,15 +1926,15 @@ Endpoint = example.org:51820
     assert 20000 <= port <= 60999
     conf = Bot.render_main_conf('test3', 5, 'host.example.org', port, 'priv', 'pub', 'psk')
     assert f'Endpoint = host.example.org:{port}'.encode() in conf
-    assert b'Address = 10.5/32, fdcc:ad94:bacf:61a4::cafe:5/128' in conf
+    assert b'Address = 10.8.0.5/32, fdcc:ad94:bacf:61a4::cafe:5/128' in conf
     script = Bot.render_remote_script('test3', 6, 5, port, 'pub', 'psk')
     assert 'WGINSTALL_OK' in script and '__SLUG__' not in script
-    assert 'Address = 10.6/32$V6ADDR' in script
+    assert 'Address = 10.8.0.6/32$V6ADDR' in script
     assert f'ListenPort = {port}' in script
     assert 'wg-forward-fix %i up' in script and 'wg-forward-fix %i down' in script
     conf4 = Bot.render_main_conf('t', 5, 'h', 'p', 'u', 'k', has_v6=False)
     assert b'# ipv6 = off' in conf4 and b'::cafe:5' not in conf4
-    assert b'AllowedIPs = 0.0/0\n' in conf4
+    assert b'AllowedIPs = 0.0.0.0/0\n' in conf4
     secrets = load_secrets()
     wg = WgEasyApi(secrets.get('WG_EASY_URL', WG_EASY_URL), secrets['WG_EASY_PASSWORD'])
     assert wg.login(), 'login failed'
