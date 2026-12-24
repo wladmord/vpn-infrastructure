@@ -21,18 +21,22 @@ from pathlib import Path
 BASE = Path('/var/lib/vpn-traffic')
 DB = BASE / 'traffic.db'
 CONFIG = Path('/etc/vpn-traffic/exits.json')
-LOCAL_IFACES = ['eth0', 'wg0', 'onedash', 'vpn3']
+LOCAL_IFACES = ['eth0', 'wg0']
 WGEASY_DB = '/etc/docker/containers/wg-easy/wireguard/wg-easy.db'
-
-EXIT_LABELS_FALLBACK = {
-    'wg0': 'vpn1 (Aeza-1)',
-    'onedash': 'vpn2 (onedash)',
-    'vpn3': 'vpn3 (aeza)',
-}
+STATUS_JSON = Path('/run/wg-balance/status.json')
 
 
 def sh(args, timeout=25):
     return subprocess.run(args, capture_output=True, text=True, timeout=timeout)
+
+
+def current_tunnels():
+    'Актуальные туннели из wg-balance — новые появляются, удалённые исчезают.'
+    try:
+        d = json.loads(STATUS_JSON.read_text())
+        return [e['slug'] for e in d.get('exits', [])]
+    except Exception:
+        return []
 
 
 def read_netdev_text(text):
@@ -91,7 +95,7 @@ def collect():
     # --- локальные интерфейсы главного
     try:
         nd = read_netdev_text(Path('/proc/net/dev').read_text())
-        for iface in LOCAL_IFACES:
+        for iface in LOCAL_IFACES + current_tunnels():
             if iface in nd:
                 store(con, 'iface', f'main:{iface}', *nd[iface])
     except Exception:
@@ -148,7 +152,10 @@ def collect():
                     look_for_keys=False, allow_agent=False)
         return cli
 
+    tunnels = set(current_tunnels())
     for ex in exits:
+        if ex.get('slug') not in tunnels:
+            continue  # туннель удалён из wg-balance — не опрашиваем
         try:
             cli = ssh_connect(ex)
             _, out, _ = cli.exec_command('cat /proc/net/dev', timeout=15)
@@ -185,14 +192,15 @@ def first_ts(con):
 
 
 def exit_labels():
-    labels = dict(EXIT_LABELS_FALLBACK)
+    'Только актуальные туннели; метка из exits.json, иначе сам slug.'
+    labels = {}
     try:
         for ex in json.loads(CONFIG.read_text()):
             if ex.get('label'):
                 labels[ex['slug']] = ex['label']
     except Exception:
         pass
-    return labels
+    return {slug: labels.get(slug, slug) for slug in current_tunnels()}
 
 
 def render_summary():
