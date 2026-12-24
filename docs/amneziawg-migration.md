@@ -31,6 +31,8 @@ apt-get install -y amneziawg
 modprobe amneziawg          # модуль ядра; без него awg-quick упадёт
 ln -sf /usr/bin/awg /usr/local/bin/wg
 ln -sf /usr/bin/awg-quick /usr/local/bin/wg-quick
+mkdir -p /etc/amnezia
+ln -sfn /etc/wireguard /etc/amnezia/amneziawg
 ```
 
 Симлинки в `/usr/local/bin` нужны, чтобы wg-balance (`wg-quick up/down`) и
@@ -121,5 +123,10 @@ Endpoint = vpnN.example.com:<exit-порт>    # ОБЯЗАТЕЛЬНО: без 
   абсолютный путь.
 - После `systemctl restart wg-balance` интерфейсы НЕ пересоздаются, если уже
   существуют — ошибки конфига проявятся только после `ip link del`.
+- `awg-quick` ищет конфиг по короткому имени интерфейса в
+  `/etc/amnezia/amneziawg/`, а юнит `wg-quick@` вызывается с `%i` — без
+  симлинка `/etc/amnezia/amneziawg → /etc/wireguard` после перезагрузки
+  exit-ноды интерфейс не поднимется (юнит падает с «does not exist»).
+  Проверено на ребуте 24.12.2026.
 - fail2ban на main банит IP за частые SSH-подключения: минимум сессий,
   пауза 45+ секунд между подключениями.
